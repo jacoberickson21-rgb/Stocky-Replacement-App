@@ -7,6 +7,8 @@ import {
   getLocationId,
 } from "./shopify.server";
 import type { StocktakeScope } from "../utils/stocktake-scope";
+import { resolveCsvScope, type CsvMatchCounts, type CsvScopeSelection } from "../utils/stocktake-csv";
+import { matchScopeCsv } from "./stocktake-csv.server";
 
 // Every nodes()/batch call in the stocktake flow is chunked at this size.
 const SNAPSHOT_CHUNK_SIZE = 200;
@@ -21,7 +23,13 @@ export type { BarcodeFilter, StockLevelFilter, StocktakeScope } from "../utils/s
 // exact variant list resolved at start (so a resumed snapshot covers the same
 // variants even if ProductCache changes) and the snapshot outcome.
 export type StocktakeFiltersJson = {
+  // Absent on stocktakes created before CSV scopes existed = "FILTERS".
+  scopeSource?: "FILTERS" | "CSV";
   scope?: StocktakeScope;
+  csv?: CsvScopeRecord;
+  // CSV quantity per variantId, written to StocktakeItem.referenceQty by the
+  // snapshot (kept here so a resumed snapshot still has it). Reference only.
+  csvReferenceQty?: Record<string, number>;
   scopeVariantIds?: string[];
   snapshot?: {
     droppedUntracked: string[];
@@ -32,6 +40,21 @@ export type StocktakeFiltersJson = {
   };
   review?: StocktakeReviewJson;
 };
+
+export type CsvScopeRecord = CsvMatchCounts & {
+  fileName: string;
+  matchedVariants: number;
+  includeAllVariants: boolean;
+  excludedVariantIds: string[];
+  excludedProductIds: string[];
+};
+
+// File name for "Scope: CSV (filename)" labels; null for filter-scoped and
+// free-scan stocktakes.
+export function csvScopeFileName(raw: Prisma.JsonValue | null): string | null {
+  const f = readFiltersJson(raw);
+  return f.scopeSource === "CSV" ? f.csv?.fileName ?? "CSV" : null;
+}
 
 // Why an item can't simply be set in Shopify, keyed by StocktakeItem id.
 // Recomputed on every drift check.
@@ -288,6 +311,7 @@ export async function startScopedStocktake(opts: {
   }
 
   const filters: StocktakeFiltersJson = {
+    scopeSource: "FILTERS",
     scope: opts.scope,
     scopeVariantIds: variants.map((v) => v.variantId),
   };
@@ -311,6 +335,106 @@ export async function startScopedStocktake(opts: {
         userId: opts.userId,
         action: "STOCKTAKE_STARTED",
         details: `Stocktake #${created.id} "${opts.name}" started — scoped count of ${variants.length} variants (${describeScope(opts.scope)})`,
+      },
+    });
+    return created;
+  });
+
+  runStocktakeSnapshot(stocktake.id).catch((err) => {
+    console.error("[stocktake] background snapshot failed:", err);
+  });
+
+  return stocktake.id;
+}
+
+// Thrown when the CSV matches differently at Start than in the preview the
+// staff reviewed (e.g. a product sync ran in between).
+export class CsvScopeChangedError extends StocktakeStartError {}
+
+// The CSV is parsed and matched again here, from the file itself, so the
+// variant list and CSV quantities never come from browser-supplied values.
+export async function startCsvScopedStocktake(opts: {
+  name: string;
+  notes: string | null;
+  fileName: string;
+  csvText: string;
+  selection: CsvScopeSelection;
+  // Variant count the staff saw in the preview
+  previewVariantCount: number;
+  userId: number;
+}): Promise<number> {
+  const db = getDb();
+  const match = await matchScopeCsv(opts.fileName, opts.csvText);
+  const finalVariants = resolveCsvScope(match.variants, opts.selection);
+  if (finalVariants.length === 0) {
+    throw new StocktakeStartError("The scope has no variants to count.");
+  }
+  if (finalVariants.length !== opts.previewVariantCount) {
+    throw new CsvScopeChangedError(
+      `Product data changed since the preview (${opts.previewVariantCount.toLocaleString()} variants then, ${finalVariants.length.toLocaleString()} now). Review the match again before starting.`
+    );
+  }
+
+  let locationId: string;
+  try {
+    locationId = await getLocationId();
+  } catch (err) {
+    throw new StocktakeStartError(
+      `Could not fetch the Shopify location: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  const csvReferenceQty: Record<string, number> = {};
+  for (const v of finalVariants) {
+    if (v.referenceQty != null) csvReferenceQty[v.variantId] = v.referenceQty;
+  }
+  const record: CsvScopeRecord = {
+    ...match.counts,
+    fileName: opts.fileName,
+    matchedVariants: match.counts.matched,
+    includeAllVariants: opts.selection.includeAllVariants,
+    excludedVariantIds: opts.selection.excludedVariantIds,
+    excludedProductIds: opts.selection.excludedProductIds,
+  };
+  const filters: StocktakeFiltersJson = {
+    scopeSource: "CSV",
+    csv: record,
+    csvReferenceQty,
+    scopeVariantIds: finalVariants.map((v) => v.variantId),
+  };
+
+  const c = match.counts;
+  const extras = [
+    `all variants: ${opts.selection.includeAllVariants ? "on" : "off"}`,
+    opts.selection.excludedProductIds.length ? `${opts.selection.excludedProductIds.length} products removed` : "",
+    opts.selection.excludedVariantIds.length ? `${opts.selection.excludedVariantIds.length} variants removed` : "",
+  ].filter(Boolean);
+  const description =
+    `source: CSV "${opts.fileName}", ${c.totalRows} rows: ${c.matched} matched, ${c.unmatched} unmatched, ` +
+    `${c.duplicate} duplicate, ${c.untracked} tracking off, ${c.ambiguous} ambiguous` +
+    (c.unreadableQty ? `, ${c.unreadableQty} quantity unreadable` : "") +
+    (c.conflicts ? `, ${c.conflicts} SKU/barcode conflicts` : "") +
+    `; ${extras.join(", ")}`;
+
+  const stocktake = await db.$transaction(async (tx) => {
+    const created = await tx.stocktake.create({
+      data: {
+        name: opts.name,
+        mode: "SCOPED",
+        status: "PREPARING",
+        filters: filters as Prisma.InputJsonValue,
+        locationId,
+        notes: opts.notes,
+        startedById: opts.userId,
+        snapshotTotal: finalVariants.length,
+        snapshotDone: 0,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        userId: opts.userId,
+        action: "STOCKTAKE_STARTED",
+        details: `Stocktake #${created.id} "${opts.name}" started — scoped count of ${finalVariants.length} variants (${description})`,
       },
     });
     return created;
@@ -474,6 +598,8 @@ export async function runStocktakeSnapshot(stocktakeId: number): Promise<void> {
             vendor: cache.vendor,
             expectedQty: level.onHand ?? 0,
             cost,
+            // CSV quantity, reference only — never countedQty.
+            referenceQty: filters.csvReferenceQty?.[variantId] ?? null,
           });
         }
 

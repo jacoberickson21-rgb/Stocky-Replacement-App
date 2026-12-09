@@ -6,6 +6,8 @@ import { getDb } from "../db.server";
 import { logFailure } from "../services/failure-log.server";
 import { getLocationName } from "../services/shopify.server";
 import { StocktakeReviewError } from "../services/stocktake-review.server";
+import { csvScopeFileName } from "../services/stocktake.server";
+import { CsvScopeBadge } from "../components/CsvScopeBadge";
 import { APPLY_CHUNK_SIZE, APPLY_REASON } from "../utils/stocktake-apply-constants";
 import {
   StocktakeApplyError,
@@ -27,7 +29,7 @@ const PAGE_SIZE = 50;
 export async function loader({ request, params }: Route.LoaderArgs) {
   await requireUserId(request);
   const id = Number(params.id);
-  const st = await getDb().stocktake.findUnique({ where: { id }, select: { status: true } });
+  const st = await getDb().stocktake.findUnique({ where: { id }, select: { status: true, filters: true } });
   if (!st) throw new Response("Not Found", { status: 404 });
   if (st.status !== "REVIEW" && st.status !== "APPLYING") throw redirect(`/stocktakes/${id}`);
 
@@ -42,6 +44,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   return {
     plan,
     locationName,
+    csvFileName: csvScopeFileName(st.filters),
     running,
     stalled: st.status === "APPLYING" && !running && isHeartbeatStale(plan.stocktake.applyHeartbeatAt),
   };
@@ -125,7 +128,7 @@ const signed = (n: number) => (n > 0 ? `+${n.toLocaleString()}` : n.toLocaleStri
 const signedMoney = (n: number) => (n > 0 ? `+${money(n)}` : money(n));
 
 export default function StocktakeApplyPage({ loaderData }: Route.ComponentProps) {
-  const { plan, locationName, running, stalled } = loaderData;
+  const { plan, locationName, csvFileName, running, stalled } = loaderData;
   const { stocktake, totals, blockers } = plan;
   const fetcher = useFetcher<typeof action>();
   const dryFetcher = useFetcher<typeof action>();
@@ -161,7 +164,7 @@ export default function StocktakeApplyPage({ loaderData }: Route.ComponentProps)
   return (
     <main className="p-4 md:p-8 max-w-6xl mx-auto">
       <Link to={`/stocktakes/${stocktake.id}/review`} className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline">← Back to review</Link>
-      <h2 className="text-xl font-semibold text-gray-800 dark:text-gray-100 mb-4">Apply: {stocktake.name}</h2>
+      <h2 className="text-xl font-semibold text-gray-800 dark:text-gray-100 mb-4">Apply: {stocktake.name}<CsvScopeBadge fileName={csvFileName} /></h2>
 
       {last && !last.ok && (
         <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3 mb-4 text-sm text-red-800 dark:text-red-300">{last.error}</div>

@@ -350,6 +350,9 @@ model StocktakeItem {
   countedQty            Int?
   cost                  Decimal?                  @db.Decimal(10, 2)
   outsideScope          Boolean                   @default(false)
+  // CSV-scoped stocktakes only: the quantity from the uploaded CSV. Reference
+  // only, never used as a count or a Shopify quantity.
+  referenceQty          Int?
   liveQtyAtReview       Int?
   liveAvailableAtReview Int?
   drifted               Boolean                   @default(false)

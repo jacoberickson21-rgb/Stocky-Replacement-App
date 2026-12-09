@@ -1,6 +1,6 @@
 import { Prisma, type StocktakeMode, type StocktakeStatus } from "@prisma/client";
 import { getDb } from "../db.server";
-import { readFiltersJson, type ReviewIssue } from "./stocktake.server";
+import { csvScopeFileName, readFiltersJson, type ReviewIssue } from "./stocktake.server";
 import { itemStatusLabels, type ItemStatus } from "../utils/stocktake-labels";
 
 // Read-only reporting for stocktakes: the list page, the detail page, the
@@ -83,6 +83,8 @@ export type ReportItem = {
   inventoryItemId: string;
   cost: number | null;
   outsideScope: boolean;
+  // CSV-scoped stocktakes: the CSV quantity (reference only)
+  csvQty: number | null;
   expected: number;
   counted: number | null;
   zeroedUnscanned: boolean;
@@ -164,6 +166,7 @@ export async function getStocktakeReport(stocktakeId: number, opts: { includeIte
       inventoryItemId: r.inventoryItemId,
       cost,
       outsideScope: r.outsideScope,
+      csvQty: r.referenceQty,
       expected: r.expectedQty,
       counted: r.countedQty,
       zeroedUnscanned,
@@ -215,6 +218,7 @@ export async function getStocktakeReport(stocktakeId: number, opts: { includeIte
       applyReason: stocktake.applyReason,
       applyError: stocktake.applyError,
       reviewCheckedAt: review?.checkedAt ?? null,
+      csvFileName: csvScopeFileName(stocktake.filters),
     },
     items,
     totals: {

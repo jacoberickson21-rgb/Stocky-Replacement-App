@@ -12,6 +12,7 @@ import { StocktakeCountError, cancelStocktake } from "../services/stocktake-coun
 import { logFailure } from "../services/failure-log.server";
 import { auditSearchHref, getStocktakeReport } from "../services/stocktake-report.server";
 import { itemStatusLabels, modeLabels, statusLabels, statusStyles, type ItemStatus } from "../utils/stocktake-labels";
+import { CsvScopeBadge } from "../components/CsvScopeBadge";
 
 const PAGE_SIZE = 50;
 const VIEWS = ["all", "variances", "applied", "not_applied", "issues"] as const;
@@ -161,6 +162,7 @@ export default function StocktakeDetailPage({ loaderData }: Route.ComponentProps
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${statusStyles[stocktake.status]}`}>
           {statusLabels[stocktake.status]}
         </span>
+        <CsvScopeBadge fileName={stocktake.csvFileName} />
       </div>
       <div className="flex flex-wrap items-start justify-between gap-3 mb-6">
         <div className="text-sm text-gray-500 dark:text-gray-400 space-y-0.5">
@@ -339,6 +341,7 @@ export default function StocktakeDetailPage({ loaderData }: Route.ComponentProps
                 <thead>
                   <tr className="text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
                     <th className="text-left px-3 py-2 font-medium">Product / SKU</th>
+                    {stocktake.csvFileName && <th className="text-right px-3 py-2 font-medium" title="From the uploaded CSV. Reference only.">CSV qty</th>}
                     <th className="text-right px-3 py-2 font-medium">Expected</th>
                     <th className="text-right px-3 py-2 font-medium">Counted</th>
                     <th className="text-right px-3 py-2 font-medium">Live at review</th>
@@ -361,6 +364,7 @@ export default function StocktakeDetailPage({ loaderData }: Route.ComponentProps
                           <div key={n} className={`text-xs mt-0.5 ${i.status === "FAILED" || i.status === "CHANGED_SINCE_REVIEW" ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400"}`}>{n}</div>
                         ))}
                       </td>
+                      {stocktake.csvFileName && <td className="px-3 py-2 text-right tabular-nums text-gray-500 dark:text-gray-400">{i.csvQty ?? "—"}</td>}
                       <td className="px-3 py-2 text-right tabular-nums text-gray-600 dark:text-gray-400">{i.expected}</td>
                       <td className="px-3 py-2 text-right tabular-nums font-semibold text-gray-800 dark:text-gray-100">{i.counted ?? (i.zeroedUnscanned ? "0" : "—")}</td>
                       <td className="px-3 py-2 text-right tabular-nums text-gray-600 dark:text-gray-400">{i.liveAtReview ?? "—"}</td>

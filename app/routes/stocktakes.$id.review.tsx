@@ -5,7 +5,8 @@ import type { Route } from "./+types/stocktakes.$id.review";
 import { requireUserId } from "../session.server";
 import { getDb } from "../db.server";
 import { logFailure } from "../services/failure-log.server";
-import { readFiltersJson, type ReviewIssue } from "../services/stocktake.server";
+import { csvScopeFileName, readFiltersJson, type ReviewIssue } from "../services/stocktake.server";
+import { CsvScopeBadge } from "../components/CsvScopeBadge";
 import {
   StocktakeReviewError,
   backToCounting,
@@ -50,7 +51,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       select: {
         id: true, title: true, variantTitle: true, sku: true, expectedQty: true, countedQty: true, cost: true,
         liveQtyAtReview: true, liveAvailableAtReview: true, drifted: true, driftResolution: true,
-        targetQty: true, outsideScope: true, applied: true,
+        targetQty: true, outsideScope: true, applied: true, referenceQty: true,
       },
     }),
     db.stocktakeUnknownBarcode.count({ where: { stocktakeId: id, resolvedAt: null } }),
@@ -78,6 +79,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       sku: item.sku,
       outsideScope: item.outsideScope,
       expected: item.expectedQty,
+      csvQty: item.referenceQty,
       live: item.liveQtyAtReview,
       available: item.liveAvailableAtReview,
       counted: item.countedQty,
@@ -142,6 +144,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     stocktake: {
       id: stocktake.id, name: stocktake.name, mode: stocktake.mode, status: stocktake.status,
       zeroUnscanned: stocktake.zeroUnscanned, startedBy: stocktake.startedBy.name,
+      csvFileName: csvScopeFileName(stocktake.filters),
     },
     check: {
       running: checking,
@@ -281,6 +284,7 @@ export default function StocktakeReviewPage({ loaderData }: Route.ComponentProps
             Review: {stocktake.name}
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${statusStyles[stocktake.status]}`}>{statusLabels[stocktake.status]}</span>
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">{modeLabels[stocktake.mode]}</span>
+            <CsvScopeBadge fileName={stocktake.csvFileName} />
           </h2>
         </div>
         <Form method="post">
@@ -436,6 +440,7 @@ export default function StocktakeReviewPage({ loaderData }: Route.ComponentProps
               <thead>
                 <tr className="text-xs text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
                   <th className="text-left px-3 py-2 font-medium">Product / SKU</th>
+                  {stocktake.csvFileName && <th className="text-right px-3 py-2 font-medium" title="From the uploaded CSV. Reference only.">CSV qty</th>}
                   <th className="text-right px-3 py-2 font-medium">Expected</th>
                   <th className="text-right px-3 py-2 font-medium">Live</th>
                   <th className="text-right px-3 py-2 font-medium" title="Shopify available at review time, for reference only">Available</th>
@@ -447,7 +452,7 @@ export default function StocktakeReviewPage({ loaderData }: Route.ComponentProps
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => <ReviewRow key={r.id} row={r} editable={editable} />)}
+                {rows.map((r) => <ReviewRow key={r.id} row={r} editable={editable} showCsvQty={stocktake.csvFileName != null} />)}
               </tbody>
             </table>
           </div>
@@ -486,7 +491,7 @@ export default function StocktakeReviewPage({ loaderData }: Route.ComponentProps
 
 type Row = Route.ComponentProps["loaderData"]["rows"][number];
 
-function ReviewRow({ row: r, editable }: { row: Row; editable: boolean }) {
+function ReviewRow({ row: r, editable, showCsvQty }: { row: Row; editable: boolean; showCsvQty: boolean }) {
   const fetcher = useFetcher();
   const saving = fetcher.state !== "idle";
   const flag = r.issue ? issueText[r.issue] : null;
@@ -513,6 +518,7 @@ function ReviewRow({ row: r, editable }: { row: Row; editable: boolean }) {
         </div>
         {flag && <div className="text-xs text-red-600 dark:text-red-400 mt-0.5" title={flag.long}>⚠ {flag.short}: {flag.long}</div>}
       </td>
+      {showCsvQty && <td className="px-3 py-2 text-right tabular-nums text-gray-500 dark:text-gray-400">{r.csvQty ?? "—"}</td>}
       <td className="px-3 py-2 text-right tabular-nums text-gray-600 dark:text-gray-400">{r.expected}</td>
       <td className={`px-3 py-2 text-right tabular-nums ${r.drifted ? "font-semibold text-amber-700 dark:text-amber-400" : "text-gray-600 dark:text-gray-400"}`}>
         {r.live ?? (r.issue === "NOT_STOCKED" ? "0*" : "—")}

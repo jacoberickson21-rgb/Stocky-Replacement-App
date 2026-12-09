@@ -7,6 +7,8 @@ import { requireUserId } from "../session.server";
 import { getDb } from "../db.server";
 import { BarcodeInput } from "../components/BarcodeInput";
 import { modeLabels } from "../utils/stocktake-labels";
+import { csvScopeFileName } from "../services/stocktake.server";
+import { CsvScopeBadge } from "../components/CsvScopeBadge";
 import type { CountItemView, ScanResult, VariantCandidate } from "../services/stocktake-count.server";
 import { getFlaggedSiblings, type FlaggedProduct, type FlaggedSummary, type ZeroPreviewRow, type ZeroResult } from "../services/stocktake-zero.server";
 import type { ProductSearchResult } from "../services/shopify.server";
@@ -77,6 +79,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       select: {
         id: true, title: true, variantTitle: true, sku: true, barcode: true,
         expectedQty: true, countedQty: true, outsideScope: true, productId: true, variantId: true,
+        referenceQty: true,
       },
     }),
   ]);
@@ -84,7 +87,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   const flagged = await getFlaggedSiblings(id);
 
   return {
-    stocktake: { id: stocktake.id, name: stocktake.name, mode: stocktake.mode },
+    stocktake: { id: stocktake.id, name: stocktake.name, mode: stocktake.mode, csvFileName: csvScopeFileName(stocktake.filters) },
     totals: {
       totalItems,
       countedItems,
@@ -540,6 +543,7 @@ export default function StocktakeCountPage({ loaderData }: Route.ComponentProps)
             <span className="ml-2 align-middle text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300">
               {modeLabels[stocktake.mode]}
             </span>
+            <CsvScopeBadge fileName={stocktake.csvFileName} />
           </h2>
         </div>
         <div className="flex items-center gap-2">
@@ -698,7 +702,7 @@ export default function StocktakeCountPage({ loaderData }: Route.ComponentProps)
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Items */}
         <div className="lg:col-span-2">
-          <ItemsList items={items} flagged={flagged} list={list} mode={stocktake.mode} onSetQty={setQty} onZero={setZeroReq} />
+          <ItemsList items={items} flagged={flagged} list={list} mode={stocktake.mode} showCsvQty={stocktake.csvFileName != null} onSetQty={setQty} onZero={setZeroReq} />
         </div>
 
         {/* Recent activity */}
@@ -771,6 +775,12 @@ function FeedbackCard({ feedback, onSetQty }: {
             </div>
           </div>
           <div className="flex items-end gap-6">
+            {item.referenceQty != null && (
+              <div className="text-right" title="From the uploaded CSV. Reference only.">
+                <div className="text-xs text-gray-500 dark:text-gray-400">CSV qty</div>
+                <div className="text-xl tabular-nums text-gray-500 dark:text-gray-400">{item.referenceQty}</div>
+              </div>
+            )}
             <div className="text-right">
               <div className="text-xs text-gray-500 dark:text-gray-400">Expected (on hand)</div>
               <div className="text-xl tabular-nums text-gray-700 dark:text-gray-300">{item.expectedQty}</div>
@@ -1001,11 +1011,12 @@ function zeroAllRequest(p: FlaggedProduct): ZeroRequest {
   return { productId: p.productId, title: p.title, variantIds: p.variants.map((v) => v.variantId) };
 }
 
-function ItemsList({ items, flagged, list, mode, onSetQty, onZero }: {
+function ItemsList({ items, flagged, list, mode, showCsvQty, onSetQty, onZero }: {
   items: ListItem[];
   flagged: FlaggedSummary;
   list: { view: View; q: string; page: number; totalPages: number; matching: number };
   mode: string;
+  showCsvQty: boolean;
   onSetQty: (item: CountItemView, qty: string, after?: () => void) => void;
   onZero: (req: ZeroRequest) => void;
 }) {
@@ -1098,6 +1109,7 @@ function ItemsList({ items, flagged, list, mode, onSetQty, onZero }: {
               <tr className="text-xs text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700">
                 <th className="text-left px-4 py-2 font-medium">Item</th>
                 <th className="text-left px-4 py-2 font-medium">SKU</th>
+                {showCsvQty && <th className="text-right px-4 py-2 font-medium" title="From the uploaded CSV. Reference only.">CSV qty</th>}
                 <th className="text-right px-4 py-2 font-medium">Expected</th>
                 <th className="text-right px-4 py-2 font-medium">Counted</th>
                 <th className="px-4 py-2 w-36"></th>
@@ -1110,7 +1122,7 @@ function ItemsList({ items, flagged, list, mode, onSetQty, onZero }: {
                 const siblings = fp ? fp.variants.filter((v) => v.itemId == null) : [];
                 return [
                   <tr key={`g-${gi}`} className="bg-gray-50/70 dark:bg-gray-800/50 border-y border-gray-100 dark:border-gray-700">
-                    <td colSpan={5} className="px-4 py-1.5">
+                    <td colSpan={showCsvQty ? 6 : 5} className="px-4 py-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">{g.title}</span>
                         {fp && fp.variants.length > 0 && (
@@ -1138,6 +1150,7 @@ function ItemsList({ items, flagged, list, mode, onSetQty, onZero }: {
                           </div>
                         </td>
                         <td className="px-4 py-2 font-mono text-xs text-gray-600 dark:text-gray-400">{item.sku ?? "—"}</td>
+                        {showCsvQty && <td className="px-4 py-2 text-right tabular-nums text-gray-500 dark:text-gray-400">{item.referenceQty ?? "—"}</td>}
                         <td className="px-4 py-2 text-right tabular-nums text-gray-600 dark:text-gray-400">{item.expectedQty}</td>
                         <td className="px-4 py-2 text-right tabular-nums font-semibold text-gray-800 dark:text-gray-100">{item.countedQty ?? "—"}</td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">

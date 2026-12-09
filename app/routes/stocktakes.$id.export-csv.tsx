@@ -9,11 +9,13 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   const report = await getStocktakeReport(Number(params.id));
   if (!report) throw new Response("Not Found", { status: 404 });
 
+  const isCsvScope = report.stocktake.csvFileName != null;
   const headers = [
     "SKU",
     "Product",
     "Variant",
     "Barcode",
+    ...(isCsvScope ? ["CSV qty (reference only)"] : []),
     "Expected on hand (start)",
     "Counted",
     "Live on hand at review",
@@ -29,6 +31,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     "Variant ID",
     "Inventory item ID",
     "Location ID",
+    ...(isCsvScope ? ["Scope"] : []),
   ];
 
   const rows = report.items.map((i) => [
@@ -36,6 +39,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     text(i.title),
     text(i.variantTitle),
     text(i.barcode),
+    ...(isCsvScope ? [i.csvQty ?? ""] : []),
     i.expected,
     i.counted ?? "",
     i.liveAtReview ?? "",
@@ -51,6 +55,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     i.variantId,
     i.inventoryItemId,
     report.stocktake.locationId,
+    ...(isCsvScope ? [text(`CSV (${report.stocktake.csvFileName})`)] : []),
   ]);
 
   const csv =

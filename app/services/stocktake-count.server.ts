@@ -27,6 +27,8 @@ export type CountItemView = {
   expectedQty: number;
   countedQty: number | null;
   outsideScope: boolean;
+  // CSV-scoped stocktakes: the CSV quantity (reference only)
+  referenceQty: number | null;
 };
 
 export type VariantCandidate = {
@@ -59,6 +61,7 @@ export function toView(item: StocktakeItem): CountItemView {
     expectedQty: item.expectedQty,
     countedQty: item.countedQty,
     outsideScope: item.outsideScope,
+    referenceQty: item.referenceQty,
   };
 }
 

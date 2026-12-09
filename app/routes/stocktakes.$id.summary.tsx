@@ -196,6 +196,7 @@ export default function StocktakeSummaryPage({ loaderData }: { loaderData: Loade
 
           <div className="info-strip">
             <Info label="Mode" value={stocktake.mode === "SCOPED" ? "Scoped count" : "Free scan"} />
+            {stocktake.csvFileName && <Info label="Scope" value={`CSV (${stocktake.csvFileName})`} />}
             <Info label="Started by" value={stocktake.startedBy} />
             <Info label="Started" value={fmtDateTime(stocktake.startedAt)} />
             <Info label="Status" value={statusText[stocktake.status] ?? stocktake.status} />
@@ -234,6 +235,7 @@ export default function StocktakeSummaryPage({ loaderData }: { loaderData: Loade
                   <tr>
                     <th className="col-sku">SKU</th>
                     <th>Item</th>
+                    {stocktake.csvFileName && <th className="col-num r" title="From the uploaded CSV. Reference only.">CSV qty</th>}
                     <th className="col-num r">Exp.</th>
                     <th className="col-num r">Count</th>
                     <th className="col-num r">Var.</th>
@@ -249,6 +251,7 @@ export default function StocktakeSummaryPage({ loaderData }: { loaderData: Loade
                         <div className="prod">{i.title}</div>
                         <div className="var">{i.variantTitle}{i.zeroedUnscanned ? " · unscanned, set to 0" : ""}{i.outsideScope ? " · outside scope" : ""}</div>
                       </td>
+                      {stocktake.csvFileName && <td className="r">{i.csvQty ?? "—"}</td>}
                       <td className="r">{i.expected}</td>
                       <td className="r">{i.counted ?? (i.zeroedUnscanned ? 0 : "—")}</td>
                       <td className={`r ${sign(i.variance ?? 0)}`}>{signed(i.variance ?? 0)}</td>
