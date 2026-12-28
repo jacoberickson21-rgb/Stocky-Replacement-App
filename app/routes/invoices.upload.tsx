@@ -12,6 +12,8 @@ import { logFailure } from "../services/failure-log.server";
 import type { ProductSearchResult, ShopifyProduct } from "../services/shopify.server";
 import { lookupProduct, updateInventoryItemCost, createDraftProduct, createDraftProductWithVariants, updateVariantPrice, getInventoryItemIdFromVariant, getInventoryItemIdsByVariant, mapWithConcurrency } from "../services/shopify.server";
 import type { DraftProductVariantInput } from "../services/shopify.server";
+import { findSkuConflict } from "../services/invoice-shopify-sync.server";
+import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
 
 // Flexible CSV column lookup — checks multiple header name variants
 function findCsvColumn(row: Record<string, string>, candidates: string[]): string {
@@ -686,12 +688,15 @@ export async function action({ request }: Route.ActionArgs) {
       variantTitle: string | null;
       barcode?: string;
       vendorId?: string;
+      // Optional — absent on drafts saved before the SKU editor existed
+      shopifySku?: string;
+      pushSkuToShopify?: boolean;
     };
 
     let lineItems: ManualLineItem[] = [];
     try {
       const parsed = JSON.parse(lineItemsRaw);
-      if (Array.isArray(parsed)) lineItems = parsed;
+      if (Array.isArray(parsed)) lineItems = parsed.map((item: ManualLineItem) => ({ ...item, sku: String(item.sku ?? "").trim() }));
     } catch {
       errors.lineItems = "Invalid line items.";
     }
@@ -705,9 +710,27 @@ export async function action({ request }: Route.ActionArgs) {
             errors.lineItems = "One or more line items have invalid data.";
             break;
           }
+          // A linked line must not blank a SKU Shopify already has
+          if (item.variantId && !item.sku && (item.shopifySku ?? "").trim()) {
+            errors.lineItems = `SKU can't be blank on a linked line (${item.description}).`;
+            break;
+          }
         }
       }
     }
+
+    // Opt-in SKU push: only honoured for linked lines with a changed, non-blank SKU that
+    // doesn't duplicate another line or belong to another variant. Re-checked before the push.
+    const pushSkuFlags = await Promise.all(
+      lineItems.map(async (item) => {
+        if (!item.pushSkuToShopify || !item.variantId || !item.sku) return false;
+        if (item.sku === (item.shopifySku ?? "").trim()) return false;
+        const lower = item.sku.toLowerCase();
+        const dup = lineItems.some((o) => o !== item && o.sku.toLowerCase() === lower && o.variantId !== item.variantId);
+        if (dup) return false;
+        return (await findSkuConflict({ sku: item.sku, variantId: item.variantId })) === null;
+      })
+    );
 
     if (Object.keys(errors).length > 0) {
       return data({ step: "manualEntry" as const, errors, general: null }, { status: 400 });
@@ -750,9 +773,10 @@ export async function action({ request }: Route.ActionArgs) {
         },
       });
       const saved = await tx.invoiceLineItem.createManyAndReturn({
-        data: lineItems.map((item) => ({
+        data: lineItems.map((item, idx) => ({
           invoiceId: created.id,
           vendorId: item.vendorId ? Number(item.vendorId) : primaryVendorId,
+          pushSkuToShopify: pushSkuFlags[idx],
           sku: item.sku || null,
           description: item.description,
           quantityOrdered: item.quantity,
@@ -941,6 +965,10 @@ type LineItemRow = {
   variantTitle: string | null;
   barcode: string;
   vendorId: string;
+  // Shopify's SKU when the line was added (linked lines). Optional so old drafts load.
+  shopifySku?: string;
+  // "Also update SKU in Shopify" — pushed after receive. Optional so old drafts load.
+  pushSkuToShopify?: boolean;
 };
 
 // Items added via AddItemSection in the PDF review screen
@@ -1461,6 +1489,7 @@ function ManualEntryForm({
 
   const inSupplierMode = !!selectedSupplierId;
   const multiVendorMode = inSupplierMode && checkedVendorIds.length > 1;
+  const dupSkuLineKeys = duplicateSkuLineKeys(lineItems);
 
   const selectedVendor = vendors.find((v) => String(v.id) === selectedVendorId) ?? null;
 
@@ -1556,6 +1585,8 @@ function ManualEntryForm({
         variantTitle: variantLabel,
         barcode: variant.barcode ?? "",
         vendorId: addItemVendorId || selectedVendorId,
+        shopifySku: variant.sku ?? "",
+        pushSkuToShopify: false,
       },
     ]);
     setAddVariantTarget(null);
@@ -1717,6 +1748,8 @@ function ManualEntryForm({
         variantTitle: result.variantTitle !== "Default Title" ? result.variantTitle : null,
         barcode: result.barcode ?? "",
         vendorId: vid,
+        shopifySku: result.sku ?? "",
+        pushSkuToShopify: false,
       })),
     ]);
     setSelectedIds(new Set());
@@ -1873,6 +1906,12 @@ function ManualEntryForm({
   function updateItemSku(key: string, value: string) {
     setLineItems((prev) =>
       prev.map((item) => (item.key === key ? { ...item, sku: value } : item))
+    );
+  }
+
+  function updateItemPushSku(key: string, checked: boolean) {
+    setLineItems((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, pushSkuToShopify: checked } : item))
     );
   }
 
@@ -2115,17 +2154,15 @@ function ManualEntryForm({
                       {item.variantTitle && (
                         <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
                       )}
-                      {item.variantId === null ? (
-                        <input
-                          type="text"
-                          value={item.sku}
-                          onChange={(e) => updateItemSku(item.key, e.target.value)}
-                          placeholder="SKU"
-                          className="mt-0.5 w-full font-mono text-xs border border-gray-300 dark:border-gray-600 rounded px-1.5 py-0.5 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        />
-                      ) : (
-                        <div className="text-xs text-gray-400 dark:text-gray-500 font-mono">{item.sku}</div>
-                      )}
+                      <SkuEditor
+                        sku={item.sku}
+                        onChange={(v) => updateItemSku(item.key, v)}
+                        variantId={item.variantId}
+                        originalSku={item.variantId ? (item.shopifySku ?? item.sku) : ""}
+                        pushToShopify={!!item.pushSkuToShopify}
+                        onPushChange={(checked) => updateItemPushSku(item.key, checked)}
+                        duplicateOnInvoice={dupSkuLineKeys.has(item.key)}
+                      />
                       {item.variantId === null && (
                         <span className="mt-0.5 inline-block text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-1 py-0.5">
                           Manual
@@ -2806,11 +2843,18 @@ function LineItemsTable({
   }>;
   addedItems?: ReviewAddedItem[];
   onRemoveAdded?: (key: string) => void;
-  onUpdateAdded?: (key: string, field: "quantity" | "unitCost" | "barcode" | "retailPrice", value: string | number) => void;
+  onUpdateAdded?: (key: string, field: "quantity" | "unitCost" | "barcode" | "retailPrice" | "sku", value: string | number) => void;
 }) {
   const [values, setValues] = useState(() =>
-    items.map((item) => ({ qty: item.quantity.value, unitCost: item.unitCost.value, barcode: item.barcode?.value ?? "", retailPrice: item.retailPrice?.value ?? 0 }))
+    items.map((item) => ({ sku: item.sku.value ?? "", qty: item.quantity.value, unitCost: item.unitCost.value, barcode: item.barcode?.value ?? "", retailPrice: item.retailPrice?.value ?? 0 }))
   );
+
+  // Duplicate-SKU warning across extracted + added rows (case-insensitive, trimmed).
+  // Nothing is linked yet at review time — the server matches each row by its SKU on save.
+  const dupSkuLineKeys = duplicateSkuLineKeys([
+    ...values.map((v, i) => ({ key: `x${i}`, sku: String(v.sku ?? ""), variantId: null })),
+    ...addedItems.map((a) => ({ key: `a${a.key}`, sku: a.sku, variantId: null })),
+  ]);
 
   const extractedTotal = values.reduce(
     (sum, v) => sum + lineTotal(v.qty, v.unitCost),
@@ -2854,10 +2898,17 @@ function LineItemsTable({
                   <input
                     name={`sku_${i}`}
                     type="text"
-                    defaultValue={item.sku.value}
-                    className={`w-full border rounded-lg px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:text-gray-100 ${item.sku.flagged ? "border-amber-400 bg-amber-50 dark:border-amber-500 dark:bg-amber-950/30" : "border-gray-300 dark:border-gray-600 dark:bg-gray-800"}`}
+                    value={values[i]?.sku ?? ""}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setValues((prev) => prev.map((val, j) => (j === i ? { ...val, sku: v } : val)));
+                    }}
+                    className={`w-full border rounded-lg px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:text-gray-100 ${item.sku.flagged || dupSkuLineKeys.has(`x${i}`) ? "border-amber-400 bg-amber-50 dark:border-amber-500 dark:bg-amber-950/30" : "border-gray-300 dark:border-gray-600 dark:bg-gray-800"}`}
                   />
                 </div>
+                {dupSkuLineKeys.has(`x${i}`) && (
+                  <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">Same SKU as another line.</p>
+                )}
               </td>
               <td className="px-4 py-3">
                 <div className="flex items-center gap-1">
@@ -2954,10 +3005,14 @@ function LineItemsTable({
                   <input
                     name={`sku_${idx}`}
                     type="text"
-                    defaultValue={item.sku}
-                    className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
+                    value={item.sku}
+                    onChange={(e) => onUpdateAdded?.(item.key, "sku", e.target.value)}
+                    className={`w-full border rounded-lg px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100 ${dupSkuLineKeys.has(`a${item.key}`) ? "border-amber-400 dark:border-amber-500" : "border-gray-300 dark:border-gray-600"}`}
                   />
                 </div>
+                {dupSkuLineKeys.has(`a${item.key}`) && (
+                  <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">Same SKU as another line.</p>
+                )}
               </td>
               <td className="px-4 py-3">
                 <input
@@ -3554,7 +3609,7 @@ function ReviewScreen({
     setAddedItems((prev) => prev.filter((i) => i.key !== key));
   }
 
-  function handleUpdateAdded(key: string, field: "quantity" | "unitCost" | "barcode" | "retailPrice", value: string | number) {
+  function handleUpdateAdded(key: string, field: "quantity" | "unitCost" | "barcode" | "retailPrice" | "sku", value: string | number) {
     setAddedItems((prev) =>
       prev.map((i) => (i.key === key ? { ...i, [field]: value } : i))
     );

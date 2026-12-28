@@ -8,6 +8,8 @@ import type { ProductSearchResult } from "../services/shopify.server";
 import { logFailure } from "../services/failure-log.server";
 import { createDraftProduct, createDraftProductWithVariants, updateInventoryItemCost, updateVariantPrice } from "../services/shopify.server";
 import type { DraftProductVariantInput } from "../services/shopify.server";
+import { findSkuConflict } from "../services/invoice-shopify-sync.server";
+import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -29,6 +31,17 @@ export async function loader({ request, params }: Route.LoaderArgs) {
 
   const headerOnlyMode = invoice.status !== "ORDERED";
 
+  // Shopify's current SKU per linked variant — the baseline for "Also update SKU in Shopify"
+  const linkedVariantIds = [...new Set(invoice.lineItems.map((i) => i.shopifyVariantId).filter((v): v is string => !!v))];
+  const shopifySkuByVariantId = new Map<string, string>();
+  if (linkedVariantIds.length > 0) {
+    const rows = await db.productCache.findMany({
+      where: { variantId: { in: linkedVariantIds } },
+      select: { variantId: true, sku: true },
+    });
+    for (const r of rows) shopifySkuByVariantId.set(r.variantId, r.sku ?? "");
+  }
+
   return {
     invoice: {
       ...invoice,
@@ -41,6 +54,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
         ...item,
         unitCost: Number(item.unitCost),
         retailPrice: item.retailPrice !== null ? Number(item.retailPrice) : null,
+        shopifySku: item.shopifyVariantId ? shopifySkuByVariantId.get(item.shopifyVariantId) ?? item.sku ?? "" : "",
       })),
     },
     vendors,
@@ -87,15 +101,44 @@ export async function action({ request, params }: Route.ActionArgs) {
       productTitle: string | null;
       variantTitle: string | null;
       barcode: string;
+      shopifySku?: string;
+      pushSkuToShopify?: boolean;
     };
 
     let lineItems: EditLineItem[] = [];
     try {
       const parsed = JSON.parse(lineItemsRaw);
-      if (Array.isArray(parsed)) lineItems = parsed;
+      if (Array.isArray(parsed)) lineItems = parsed.map((item: EditLineItem) => ({ ...item, sku: String(item.sku ?? "").trim() }));
     } catch {
       return data({ error: "Invalid line items." }, { status: 400 });
     }
+
+    if (!headerOnlyMode) {
+      // Existing lines: compare against the saved SKU; new lines: against Shopify's SKU
+      const savedLines = await getDb().invoiceLineItem.findMany({ where: { invoiceId: id }, select: { id: true, sku: true } });
+      const savedSkuById = new Map(savedLines.map((l) => [l.id, (l.sku ?? "").trim()]));
+      const blanked = lineItems.find((i) => {
+        if (!i.variantId || i.sku) return false;
+        const baseline = i.dbId !== null ? savedSkuById.get(i.dbId) ?? "" : (i.shopifySku ?? "").trim();
+        return baseline !== "";
+      });
+      if (blanked) {
+        return data({ error: `SKU can't be blank on a linked line (${blanked.description}).` }, { status: 400 });
+      }
+    }
+
+    // Opt-in SKU push flag: linked line, changed non-blank SKU, no duplicate line, no
+    // other variant owning it. The push itself (after receive) re-checks all of this.
+    const pushSkuFlags = await Promise.all(
+      lineItems.map(async (item) => {
+        if (!item.pushSkuToShopify || !item.variantId || !item.sku) return false;
+        if (item.sku === (item.shopifySku ?? "").trim()) return false;
+        const lower = item.sku.toLowerCase();
+        if (lineItems.some((o) => o !== item && o.sku.toLowerCase() === lower && o.variantId !== item.variantId)) return false;
+        return (await findSkuConflict({ sku: item.sku, variantId: item.variantId })) === null;
+      })
+    );
+    const pushSkuFlagByItem = new Map(lineItems.map((item, idx) => [item, pushSkuFlags[idx]]));
 
     if (!invoiceNumber || (!vendorId && !supplierIdRaw) || (!headerOnlyMode && lineItems.length === 0)) {
       return data({ error: "Invoice number and at least one line item are required. Select a Vendor or Supplier." }, { status: 400 });
@@ -161,6 +204,7 @@ export async function action({ request, params }: Route.ActionArgs) {
                 retailPrice: item.retailPrice ?? null,
                 sku: item.sku || null,
                 barcode: item.barcode || null,
+                pushSkuToShopify: pushSkuFlagByItem.get(item) ?? false,
               },
             });
           } else {
@@ -174,6 +218,7 @@ export async function action({ request, params }: Route.ActionArgs) {
                 unitCost: item.unitCost,
                 retailPrice: item.retailPrice ?? null,
                 barcode: item.barcode || null,
+                pushSkuToShopify: pushSkuFlagByItem.get(item) ?? false,
                 shopifyProductTitle: item.variantTitle || (item.variantId ? item.description : null),
                 shopifyVariantId: item.variantId ?? null,
                 shopifyInventoryItemId: item.inventoryItemId ?? null,
@@ -477,6 +522,10 @@ type LineItemRow = {
   variantTitle: string | null;
   barcode: string;
   vendor: string | null;
+  shopifySku: string;
+  pushSkuToShopify: boolean;
+  // SKU as saved on the line (existing lines) — baseline for the "don't blank" rule
+  savedSku?: string;
 };
 
 // ── Page component ────────────────────────────────────────────────────────────
@@ -508,6 +557,9 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
       variantTitle: item.shopifyProductTitle,
       barcode: item.barcode ?? "",
       vendor: invoice.vendor?.name ?? null,
+      shopifySku: item.shopifySku,
+      pushSkuToShopify: item.pushSkuToShopify,
+      savedSku: item.sku ?? "",
     }))
   );
 
@@ -587,6 +639,8 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
         variantTitle: result.variantTitle !== "Default Title" ? result.variantTitle : null,
         barcode: result.barcode ?? "",
         vendor: result.vendor || null,
+        shopifySku: result.sku ?? "",
+        pushSkuToShopify: false,
       },
     ]);
     setSearchQuery("");
@@ -626,6 +680,8 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
         variantTitle: result.variantTitle !== "Default Title" ? result.variantTitle : null,
         barcode: result.barcode ?? "",
         vendor: result.vendor || null,
+        shopifySku: result.sku ?? "",
+        pushSkuToShopify: false,
       })),
     ]);
     setSelectedIds(new Set());
@@ -644,6 +700,12 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
   function updateItemSku(key: string, value: string) {
     setLineItems((prev) => prev.map((item) => (item.key === key ? { ...item, sku: value } : item)));
   }
+
+  function updateItemPushSku(key: string, checked: boolean) {
+    setLineItems((prev) => prev.map((item) => (item.key === key ? { ...item, pushSkuToShopify: checked } : item)));
+  }
+
+  const dupSkuLineKeys = duplicateSkuLineKeys(lineItems);
 
   function updateItemRetailPrice(key: string, value: number | null) {
     setLineItems((prev) => prev.map((item) => (item.key === key ? { ...item, retailPrice: value } : item)));
@@ -945,17 +1007,16 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                         {item.variantTitle && item.variantTitle !== item.description && (
                           <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
                         )}
-                        {item.variantId === null ? (
-                          <input
-                            type="text"
-                            value={item.sku}
-                            onChange={(e) => updateItemSku(item.key, e.target.value)}
-                            placeholder="SKU"
-                            className="mt-0.5 w-full font-mono text-xs border border-gray-300 dark:border-gray-600 rounded px-1.5 py-0.5 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          />
-                        ) : (
-                          <div className="text-xs text-gray-400 dark:text-gray-500 font-mono">{item.sku}</div>
-                        )}
+                        <SkuEditor
+                          sku={item.sku}
+                          onChange={(v) => updateItemSku(item.key, v)}
+                          variantId={item.variantId}
+                          originalSku={item.variantId ? item.shopifySku : ""}
+                          pushToShopify={item.pushSkuToShopify}
+                          onPushChange={(checked) => updateItemPushSku(item.key, checked)}
+                          duplicateOnInvoice={dupSkuLineKeys.has(item.key)}
+                          savedSku={item.savedSku}
+                        />
                         {item.variantId === null && item.dbId === null && (
                           <span className="mt-0.5 inline-block text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-1 py-0.5">
                             Manual

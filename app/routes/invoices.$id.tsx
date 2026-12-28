@@ -4,9 +4,14 @@ import type { Route } from "./+types/invoices.$id";
 import { getDb } from "../db.server";
 import { requireUserId } from "../session.server";
 import { logFailure } from "../services/failure-log.server";
-import { resolveInventoryItemId } from "../services/invoice-shopify-sync.server";
 import {
-  updateInventoryItemSku,
+  resolveInventoryItemId,
+  findSkuConflict,
+  describeSkuConflict,
+  pushLineSku,
+  pushPendingSkus,
+} from "../services/invoice-shopify-sync.server";
+import {
   updateInventoryLevel,
   updateInventoryItemCost,
   getLocationId,
@@ -39,13 +44,35 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     invoice.lineItems.map((item) => item.shopifyVariantId).filter((v): v is string => !!v)
   )];
   const variantTitleByVariantId = new Map<string, string>();
+  const shopifySkuByVariantId = new Map<string, string>();
   if (linkedVariantIds.length > 0) {
     const cacheRows = await getDb().productCache.findMany({
       where: { variantId: { in: linkedVariantIds } },
-      select: { variantId: true, variantTitle: true },
+      select: { variantId: true, variantTitle: true, sku: true },
     });
     for (const row of cacheRows) {
       if (row.variantTitle) variantTitleByVariantId.set(row.variantId, row.variantTitle);
+      shopifySkuByVariantId.set(row.variantId, row.sku ?? "");
+    }
+  }
+
+  // Latest unresolved SKU_SYNC failure per flagged line (label ends with "line:<id>]")
+  const skuPushErrorByLineId = new Map<number, string>();
+  const flaggedLines = invoice.lineItems.filter((i) => i.pushSkuToShopify);
+  if (flaggedLines.length > 0) {
+    const failures = await getDb().failureLog.findMany({
+      where: {
+        operation: "SKU_SYNC",
+        resolvedAt: null,
+        OR: flaggedLines.map((l) => ({ itemLabel: { endsWith: `[invoice:${invoice.id} line:${l.id}]` } })),
+      },
+      orderBy: { occurredAt: "desc" },
+      select: { itemLabel: true, errorMessage: true },
+    });
+    for (const f of failures) {
+      const m = f.itemLabel.match(/line:(\d+)\]$/);
+      const lid = m ? Number(m[1]) : NaN;
+      if (Number.isFinite(lid) && !skuPushErrorByLineId.has(lid)) skuPushErrorByLineId.set(lid, f.errorMessage);
     }
   }
 
@@ -66,6 +93,8 @@ export async function loader({ request, params }: Route.LoaderArgs) {
         unitCost: Number(item.unitCost),
         retailPrice: item.retailPrice !== null ? Number(item.retailPrice) : null,
         shopifyVariantTitle: item.shopifyVariantId ? variantTitleByVariantId.get(item.shopifyVariantId) ?? null : null,
+        shopifySku: item.shopifyVariantId ? shopifySkuByVariantId.get(item.shopifyVariantId) ?? null : null,
+        skuPushError: item.pushSkuToShopify ? skuPushErrorByLineId.get(item.id) ?? null : null,
       })),
     },
   };
@@ -118,27 +147,46 @@ export async function action({ request, params }: Route.ActionArgs) {
     const db = getDb();
     const lineItemId = Number(formData.get("lineItemId"));
     const sku = String(formData.get("sku") ?? "").trim();
+    const pushRequested = formData.get("pushToShopify") === "true";
 
     const lineItem = await db.invoiceLineItem.findUnique({
       where: { id: lineItemId },
-      select: { shopifyInventoryItemId: true },
+      select: { sku: true, shopifyVariantId: true, inventorySynced: true, invoiceId: true, invoice: { select: { status: true } } },
     });
+    if (!lineItem || lineItem.invoiceId !== id) {
+      return { success: false, intent: "updateLineSku" as const, lineItemId, sku, error: "Line item not found" };
+    }
+    if (lineItem.shopifyVariantId && !sku && (lineItem.sku ?? "").trim()) {
+      return { success: false, intent: "updateLineSku" as const, lineItemId, sku, error: "SKU can't be blank on a linked line" };
+    }
 
-    await db.invoiceLineItem.update({ where: { id: lineItemId }, data: { sku } });
-
-    if (lineItem?.shopifyInventoryItemId) {
-      try {
-        await updateInventoryItemSku(lineItem.shopifyInventoryItemId, sku);
-      } catch (err) {
-        await logFailure(
-          "shopify:set-sku",
-          sku || `lineItem:${lineItemId}`,
-          `SKU sync failed for inventoryItem ${lineItem.shopifyInventoryItemId}: ${err instanceof Error ? err.message : String(err)}`
-        );
+    // Server-side conflict check before honouring the opt-in
+    let pushError: string | null = null;
+    let wantPush = pushRequested && !!lineItem.shopifyVariantId && !!sku;
+    if (wantPush) {
+      const conflict = await findSkuConflict({ sku, variantId: lineItem.shopifyVariantId, invoiceId: id, lineItemId });
+      if (conflict) {
+        pushError = `${describeSkuConflict(sku, conflict)} — not pushed to Shopify`;
+        wantPush = false;
       }
     }
 
-    return { success: true, intent: "updateLineSku" as const, lineItemId, sku };
+    // Only the SKU and the opt-in flag change — the Shopify link (variant/inventory item) is untouched
+    await db.invoiceLineItem.update({
+      where: { id: lineItemId },
+      data: { sku: sku || null, pushSkuToShopify: wantPush },
+    });
+
+    // Already received and inventory synced → push now; otherwise the post-receive sync will
+    let pushed = false;
+    const received = lineItem.invoice.status === "RECEIVED" || lineItem.invoice.status === "PAID";
+    if (wantPush && received && lineItem.inventorySynced) {
+      const outcome = await pushLineSku(lineItemId);
+      if (outcome.ok) pushed = true;
+      else pushError = outcome.error;
+    }
+
+    return { success: true, intent: "updateLineSku" as const, lineItemId, sku, pushed, pending: wantPush && !pushed, pushError };
   }
 
   if (intent === "updateBarcode") {
@@ -478,6 +526,10 @@ export async function action({ request, params }: Route.ActionArgs) {
       errors.push(`Could not fetch location: ${msg}`);
     }
 
+    // Opt-in SKU pushes — lines whose inventory has synced. Failures are logged as SKU_SYNC
+    // and shown per line; they don't change the invoice's sync status.
+    const skuOutcome = await pushPendingSkus(id);
+
     await db.invoice.update({
       where: { id },
       data: {
@@ -487,7 +539,7 @@ export async function action({ request, params }: Route.ActionArgs) {
       },
     });
 
-    return { ok: true, intent: "retryShopifySync" as const, barcodeCount, costCount, inventoryCount };
+    return { ok: true, intent: "retryShopifySync" as const, barcodeCount, costCount, inventoryCount, skuPushed: skuOutcome.pushed, skuFailed: skuOutcome.failed };
   }
 
   if (intent === "linkAndSync") {
@@ -770,28 +822,70 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
   }, [invoice.shopifySyncStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // SKU inline edit
-  const skuFetcher = useFetcher<{ success: boolean; intent: string; lineItemId: number; sku: string }>();
+  const skuFetcher = useFetcher<{
+    success: boolean; intent: string; lineItemId: number; sku: string;
+    pushed?: boolean; pending?: boolean; pushError?: string | null; error?: string;
+  }>();
   const [editingId, setEditingId] = useState<number | null>(null);
   const [skuDraft, setSkuDraft] = useState("");
+  const [skuPushChecked, setSkuPushChecked] = useState(false);
   const [savedSkuId, setSavedSkuId] = useState<number | null>(null);
   const [skuOverrides, setSkuOverrides] = useState<Map<number, string>>(new Map());
+  // Per-line note after a save: pushed / pending until after receive / blocked or failed reason
+  const [skuNotes, setSkuNotes] = useState<Map<number, { tone: "ok" | "warn"; text: string }>>(new Map());
+
+  // Inline conflict check while editing (server re-checks on save)
+  const skuCheckFetcher = useFetcher<{ sku: string; conflict: string | null }>();
+  const editingItem = editingId != null ? invoice.lineItems.find((li) => li.id === editingId) ?? null : null;
+  const skuDraftTrimmed = skuDraft.trim();
+  const skuBaseline = (editingItem?.shopifySku ?? skuOverrides.get(editingId ?? -1) ?? editingItem?.sku ?? "").trim();
+  const skuChanged = !!editingItem && skuDraftTrimmed !== skuBaseline;
+  useEffect(() => {
+    if (!editingItem || !skuDraftTrimmed || !skuChanged) return;
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ sku: skuDraftTrimmed, invoiceId: String(invoice.id), lineItemId: String(editingItem.id) });
+      if (editingItem.shopifyVariantId) params.set("variantId", editingItem.shopifyVariantId);
+      skuCheckFetcher.load(`/api/sku-check?${params}`);
+    }, 400);
+    return () => clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingId, skuDraftTrimmed, skuChanged]);
+  const skuConflict =
+    skuChanged && skuDraftTrimmed && skuCheckFetcher.data?.sku === skuDraftTrimmed ? skuCheckFetcher.data.conflict : null;
+  const skuChecking = skuChanged && !!skuDraftTrimmed && (skuCheckFetcher.state !== "idle" || skuCheckFetcher.data?.sku !== skuDraftTrimmed);
+  const skuBlankOnLinked =
+    !!editingItem?.shopifyVariantId && !skuDraftTrimmed && !!(skuOverrides.get(editingItem.id) ?? editingItem.sku ?? "").trim();
+  const canPushSku = !!editingItem?.shopifyVariantId && skuChanged && !skuConflict && !skuChecking && !skuBlankOnLinked;
 
   useEffect(() => {
-    if (skuFetcher.state === "idle" && skuFetcher.data?.success && skuFetcher.data.intent === "updateLineSku") {
-      const { lineItemId, sku } = skuFetcher.data;
-      setSkuOverrides((prev) => new Map(prev).set(lineItemId, sku));
-      setEditingId(null);
-      setSavedSkuId(lineItemId);
-      const timer = setTimeout(() => setSavedSkuId(null), 2000);
-      return () => clearTimeout(timer);
+    if (skuFetcher.state !== "idle" || !skuFetcher.data || skuFetcher.data.intent !== "updateLineSku") return;
+    const { lineItemId, sku, success, pushed, pending, pushError, error } = skuFetcher.data;
+    if (!success) {
+      setSkuNotes((prev) => new Map(prev).set(lineItemId, { tone: "warn", text: error ?? "Save failed" }));
+      return;
     }
+    setSkuOverrides((prev) => new Map(prev).set(lineItemId, sku));
+    setEditingId(null);
+    setSavedSkuId(lineItemId);
+    setSkuNotes((prev) => {
+      const next = new Map(prev);
+      if (pushError) next.set(lineItemId, { tone: "warn", text: pushError });
+      else if (pushed) next.set(lineItemId, { tone: "ok", text: "SKU updated in Shopify" });
+      else if (pending) next.set(lineItemId, { tone: "ok", text: "SKU will be pushed to Shopify after receive" });
+      else next.delete(lineItemId);
+      return next;
+    });
+    const timer = setTimeout(() => setSavedSkuId(null), 2000);
+    return () => clearTimeout(timer);
   }, [skuFetcher.state, skuFetcher.data]);
 
   function handleSaveSku(lineItemId: number) {
+    if (skuBlankOnLinked) return;
     const fd = new FormData();
     fd.append("intent", "updateLineSku");
     fd.append("lineItemId", String(lineItemId));
-    fd.append("sku", skuDraft);
+    fd.append("sku", skuDraftTrimmed);
+    fd.append("pushToShopify", String(skuPushChecked && canPushSku));
     skuFetcher.submit(fd, { method: "post" });
   }
 
@@ -857,7 +951,7 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
   }
 
   // ── Retry Shopify sync ───────────────────────────────────────────────────
-  const retrySyncFetcher = useFetcher<{ ok: boolean; intent: "retryShopifySync"; barcodeCount?: number; costCount?: number; inventoryCount?: number; error?: string }>();
+  const retrySyncFetcher = useFetcher<{ ok: boolean; intent: "retryShopifySync"; barcodeCount?: number; costCount?: number; inventoryCount?: number; skuPushed?: number; skuFailed?: number; error?: string }>();
   const isRetrying = retrySyncFetcher.state !== "idle";
   const retrySyncResult =
     retrySyncFetcher.state === "idle" && retrySyncFetcher.data?.intent === "retryShopifySync"
@@ -872,6 +966,7 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
   }, [retrySyncResult]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Items that have a Shopify link but inventory was never synced
+  const skuPushFailedLines = invoice.lineItems.filter((li) => li.pushSkuToShopify && li.skuPushError);
   const unsyncedLinkedCount = lineItems.filter(
     (item) => item.shopifyInventoryItemId && !item.inventorySynced && item.quantityReceived > 0
   ).length;
@@ -1270,12 +1365,20 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
               {retrySyncResult?.ok && (
                 <span className="text-xs text-green-600 dark:text-green-400">
                   {retrySyncResult.inventoryCount} inventory, {retrySyncResult.barcodeCount} barcodes, {retrySyncResult.costCount} costs synced
+                  {(retrySyncResult.skuPushed ?? 0) > 0 ? `, ${retrySyncResult.skuPushed} SKU${retrySyncResult.skuPushed !== 1 ? "s" : ""} updated` : ""}
+                  {(retrySyncResult.skuFailed ?? 0) > 0 ? ` (${retrySyncResult.skuFailed} SKU update${retrySyncResult.skuFailed !== 1 ? "s" : ""} failed — see line notes)` : ""}
                 </span>
               )}
               {retrySyncResult?.ok === false && (
                 <span className="text-xs text-red-500 dark:text-red-400">{retrySyncResult.error}</span>
               )}
             </div>
+            {skuPushFailedLines.length > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-400 max-w-xl">
+                {skuPushFailedLines.length} SKU update{skuPushFailedLines.length !== 1 ? "s" : ""} not pushed to Shopify
+                {skuPushFailedLines.length === 1 ? `: ${skuPushFailedLines[0].skuPushError}` : " — see the notes under each SKU"}. Fix the SKU and use Retry Shopify Sync; details are in the Failures log (SKU_SYNC).
+              </p>
+            )}
             {unsyncedLinkedCount > 0 && !retrySyncResult && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
                 {unsyncedLinkedCount} item{unsyncedLinkedCount !== 1 ? "s" : ""} {unsyncedLinkedCount !== 1 ? "have" : "has"} a Shopify link but inventory was not synced — use Retry Shopify Sync to update {unsyncedLinkedCount !== 1 ? "them" : "it"}.
@@ -1330,6 +1433,7 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
                 >
                   <td className="px-4 py-3 min-w-[110px]">
                     {editingId === item.id ? (
+                      <div>
                       <div className="flex items-center gap-1.5">
                         <input
                           autoFocus
@@ -1359,7 +1463,29 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
                           Cancel
                         </button>
                       </div>
+                      {skuBlankOnLinked && (
+                        <p className="mt-1 text-xs text-red-600 dark:text-red-400">SKU can't be blank on a linked line.</p>
+                      )}
+                      {skuConflict && (
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400 max-w-[16rem]">{skuConflict}.</p>
+                      )}
+                      {item.shopifyVariantId && skuChanged && (
+                        <label className={`mt-1 flex items-center gap-1.5 ${canPushSku ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+                          <input
+                            type="checkbox"
+                            checked={skuPushChecked && canPushSku}
+                            disabled={!canPushSku}
+                            onChange={(e) => setSkuPushChecked(e.target.checked)}
+                            className="h-3 w-3 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                            Also update SKU in Shopify{skuChecking ? " (checking…)" : ""}
+                          </span>
+                        </label>
+                      )}
+                      </div>
                     ) : (
+                      <div>
                       <div className="flex items-center gap-1.5">
                         <span className={`font-mono ${(skuOverrides.get(item.id) ?? item.sku) ? "text-gray-700 dark:text-gray-200" : "text-gray-400 dark:text-gray-500 italic"}`}>
                           {(skuOverrides.get(item.id) ?? item.sku) || "— no SKU"}
@@ -1372,6 +1498,7 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
                             onClick={() => {
                               setEditingId(item.id);
                               setSkuDraft(skuOverrides.get(item.id) ?? item.sku ?? "");
+                              setSkuPushChecked(false);
                             }}
                             className={`text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors ${(skuOverrides.get(item.id) ?? item.sku) ? "opacity-0 group-hover:opacity-100" : ""}`}
                             title="Edit SKU"
@@ -1381,6 +1508,26 @@ export default function InvoiceDetailPage({ loaderData }: Route.ComponentProps) 
                             </svg>
                           </button>
                         )}
+                      </div>
+                      {(() => {
+                        const note = skuNotes.get(item.id);
+                        if (note) {
+                          return (
+                            <p className={`mt-0.5 text-xs max-w-[16rem] ${note.tone === "ok" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>{note.text}</p>
+                          );
+                        }
+                        if (item.pushSkuToShopify) {
+                          return (
+                            <p
+                              className={`mt-0.5 text-xs max-w-[16rem] ${item.skuPushError ? "text-amber-700 dark:text-amber-400" : "text-gray-500 dark:text-gray-400"}`}
+                              title={item.skuPushError ?? undefined}
+                            >
+                              {item.skuPushError ? `SKU not pushed to Shopify: ${item.skuPushError}` : "SKU push to Shopify pending (after receive)"}
+                            </p>
+                          );
+                        }
+                        return null;
+                      })()}
                       </div>
                     )}
                   </td>

@@ -4,6 +4,7 @@ import {
   lookupProduct,
   getLocationId,
   updateVariantBarcode,
+  updateVariantSku,
   getProductIdFromVariant,
   getVariantPrice,
   getInventoryItemIdFromVariant,
@@ -33,7 +34,138 @@ export type InvoiceSyncResult = {
   invoiceId: number;
   itemsSynced: number;
   itemsFailed: number;
+  skusPushed?: number;
+  skusFailed?: number;
 };
+
+// ─── Opt-in SKU push ─────────────────────────────────────────────────────────
+
+export type SkuConflict =
+  | { kind: "variant"; variantId: string; title: string }
+  | { kind: "line"; lineItemId: number; description: string };
+
+// A SKU conflicts if it (case-insensitive) belongs to a different Shopify variant in
+// ProductCache, or to another line on the same invoice. Used by the UI check route,
+// the detail-page save, and right before every push.
+export async function findSkuConflict(opts: {
+  sku: string;
+  variantId: string | null;
+  invoiceId?: number;
+  lineItemId?: number;
+}): Promise<SkuConflict | null> {
+  const sku = opts.sku.trim();
+  if (!sku) return null;
+  const db = getDb();
+  const cacheHit = await db.productCache.findFirst({
+    where: {
+      sku: { equals: sku, mode: "insensitive" },
+      ...(opts.variantId ? { variantId: { not: opts.variantId } } : {}),
+    },
+    select: { variantId: true, title: true, variantTitle: true },
+  });
+  if (cacheHit) {
+    const vt = cacheHit.variantTitle && cacheHit.variantTitle !== "Default Title" ? ` — ${cacheHit.variantTitle}` : "";
+    return { kind: "variant", variantId: cacheHit.variantId, title: `${cacheHit.title}${vt}` };
+  }
+  if (opts.invoiceId != null) {
+    const lineHit = await db.invoiceLineItem.findFirst({
+      where: {
+        invoiceId: opts.invoiceId,
+        sku: { equals: sku, mode: "insensitive" },
+        ...(opts.lineItemId != null ? { id: { not: opts.lineItemId } } : {}),
+        // Another line for the same variant is the same product, not a conflict
+        ...(opts.variantId ? { OR: [{ shopifyVariantId: null }, { shopifyVariantId: { not: opts.variantId } }] } : {}),
+      },
+      select: { id: true, description: true },
+    });
+    if (lineHit) return { kind: "line", lineItemId: lineHit.id, description: lineHit.description };
+  }
+  return null;
+}
+
+export function describeSkuConflict(sku: string, c: SkuConflict): string {
+  return c.kind === "variant"
+    ? `SKU "${sku}" already belongs to another Shopify variant (${c.title})`
+    : `SKU "${sku}" is also used by another line on this invoice (${c.description})`;
+}
+
+// FailureLog label for SKU pushes — the [line:N] suffix lets the invoice page find them.
+export function skuSyncLabel(sku: string, invoiceId: number, lineItemId: number): string {
+  return `${sku || "(blank)"} [invoice:${invoiceId} line:${lineItemId}]`;
+}
+
+export type SkuPushOutcome = { ok: true } | { ok: false; error: string };
+
+// Pushes one line's SKU to its linked Shopify variant. Touches only the variant SKU,
+// ProductCache.sku and the line's pushSkuToShopify flag — never inventory, price,
+// barcode or sync state. On any failure the flag is left set and SKU_SYNC is logged.
+export async function pushLineSku(lineItemId: number): Promise<SkuPushOutcome> {
+  const db = getDb();
+  let item: { id: number; invoiceId: number; sku: string | null; shopifyVariantId: string | null } | null;
+  try {
+    item = await db.invoiceLineItem.findUnique({
+      where: { id: lineItemId },
+      select: { id: true, invoiceId: true, sku: true, shopifyVariantId: true },
+    });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    await logFailure("SKU_SYNC", `line:${lineItemId}`, `Could not load line: ${error}`);
+    return { ok: false, error };
+  }
+  if (!item || !item.shopifyVariantId) return { ok: false, error: "Line is not linked to a Shopify variant" };
+  const sku = (item.sku ?? "").trim();
+  const label = skuSyncLabel(sku, item.invoiceId, item.id);
+  const fail = async (error: string): Promise<SkuPushOutcome> => {
+    await logFailure("SKU_SYNC", label, error);
+    return { ok: false, error };
+  };
+  if (!sku) return fail("SKU is blank — not pushed");
+
+  try {
+    const conflict = await findSkuConflict({ sku, variantId: item.shopifyVariantId, invoiceId: item.invoiceId, lineItemId: item.id });
+    if (conflict) return fail(`${describeSkuConflict(sku, conflict)} — not pushed`);
+
+    const cached = await db.productCache.findUnique({
+      where: { variantId: item.shopifyVariantId },
+      select: { productId: true },
+    });
+    let productId = cached?.productId ?? null;
+    if (!productId) {
+      try {
+        productId = await getProductIdFromVariant(item.shopifyVariantId);
+      } catch { /* ignore */ }
+    }
+    if (!productId) return fail(`Could not resolve productId for variant ${item.shopifyVariantId}`);
+
+    await updateVariantSku(productId, item.shopifyVariantId, sku);
+    await db.productCache.updateMany({ where: { variantId: item.shopifyVariantId }, data: { sku } });
+    await db.invoiceLineItem.update({ where: { id: item.id }, data: { pushSkuToShopify: false } });
+    return { ok: true };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+// Pushes every opted-in SKU on an invoice whose inventory has already synced.
+// Idempotent: a successful push clears the flag, so re-runs only retry failures;
+// re-sending the same SKU to Shopify is a no-op. Never throws.
+export async function pushPendingSkus(invoiceId: number): Promise<{ pushed: number; failed: number; errors: string[] }> {
+  const db = getDb();
+  let pending: { id: number }[] = [];
+  try {
+    pending = await db.invoiceLineItem.findMany({
+      where: { invoiceId, pushSkuToShopify: true, shopifyVariantId: { not: null }, inventorySynced: true },
+      select: { id: true },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await logFailure("SKU_SYNC", `invoice:${invoiceId}`, `Could not load pending SKU pushes: ${msg}`);
+    return { pushed: 0, failed: 0, errors: [msg] };
+  }
+  const outcomes = await mapWithConcurrency(pending, SYNC_CONCURRENCY, (p) => pushLineSku(p.id));
+  const errors = outcomes.flatMap((o) => (o.ok ? [] : [o.error]));
+  return { pushed: outcomes.length - errors.length, failed: errors.length, errors };
+}
 
 // The single place that pushes a received invoice's quantities, prices, and
 // barcodes to Shopify. Called fire-and-forget right after the receive action
@@ -213,6 +345,10 @@ export async function syncInvoiceToShopify(invoiceId: number): Promise<InvoiceSy
     }
   });
 
+  // Opt-in SKU pushes — only for lines whose inventory sync has succeeded. Failures are
+  // logged as SKU_SYNC and surfaced on the invoice page; they don't change the sync status.
+  const skuOutcome = await pushPendingSkus(invoiceId);
+
   const finalStatus = itemsFailed > 0 ? "FAILED" : "SYNCED";
   await db.invoice.update({
     where: { id: invoiceId },
@@ -223,5 +359,5 @@ export async function syncInvoiceToShopify(invoiceId: number): Promise<InvoiceSy
     },
   });
 
-  return { invoiceId, itemsSynced, itemsFailed };
+  return { invoiceId, itemsSynced, itemsFailed, skusPushed: skuOutcome.pushed, skusFailed: skuOutcome.failed };
 }

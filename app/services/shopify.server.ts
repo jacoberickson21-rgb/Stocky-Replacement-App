@@ -821,6 +821,31 @@ export async function updateVariantBarcode(
   }
 }
 
+// Sets a variant's SKU via productVariantsBulkUpdate → inventoryItem { sku } (API 2026-04).
+// Throws ShopifyUserError with Shopify's reason (e.g. duplicate SKU) on userErrors.
+export async function updateVariantSku(
+  productId: string,
+  variantId: string,
+  sku: string
+): Promise<void> {
+  const data = await shopifyGraphQL<{
+    productVariantsBulkUpdate: { productVariants: { id: string }[] | null; userErrors: UserError[] };
+  }>(
+    `mutation UpdateVariantSku($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+        productVariants { id }
+        userErrors { field message }
+      }
+    }`,
+    { productId, variants: [{ id: variantId, inventoryItem: { sku } }] }
+  );
+  const { userErrors } = data.productVariantsBulkUpdate;
+  if (userErrors.length > 0) {
+    const messages = userErrors.map((e) => e.message).join("; ");
+    throw new ShopifyUserError(`Variant SKU update failed: ${messages}`);
+  }
+}
+
 // ─── Multi-variant Draft Product ─────────────────────────────────────────────
 
 export type DraftProductVariantInput = {
