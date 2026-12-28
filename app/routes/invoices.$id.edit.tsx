@@ -10,6 +10,7 @@ import { createDraftProduct, createDraftProductWithVariants, updateInventoryItem
 import type { DraftProductVariantInput } from "../services/shopify.server";
 import { findSkuConflict } from "../services/invoice-shopify-sync.server";
 import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
+import { lineTotal, formatCurrency } from "../utils/money";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -869,7 +870,8 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                     <th className="py-2 pr-4 text-left text-xs font-medium text-gray-500 dark:text-gray-400">SKU</th>
                     <th className="py-2 pr-4 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Description</th>
                     <th className="py-2 pr-4 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Qty</th>
-                    <th className="py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Unit Cost</th>
+                    <th className="py-2 pr-4 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Unit Cost</th>
+                    <th className="py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Line Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
@@ -878,10 +880,25 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                       <td className="py-2 pr-4 text-gray-500 dark:text-gray-400 font-mono text-xs">{item.sku || "—"}</td>
                       <td className="py-2 pr-4 text-gray-800 dark:text-gray-200">{item.description}</td>
                       <td className="py-2 pr-4 text-right text-gray-800 dark:text-gray-200">{item.quantity}</td>
-                      <td className="py-2 text-right text-gray-800 dark:text-gray-200">${item.unitCost.toFixed(2)}</td>
+                      <td className="py-2 pr-4 text-right text-gray-800 dark:text-gray-200">${item.unitCost.toFixed(2)}</td>
+                      <td className="py-2 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-200">
+                        {formatCurrency(lineTotal(item.quantity, item.unitCost))}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t border-gray-200 dark:border-gray-700 font-semibold">
+                    <td className="py-2 pr-4 text-xs text-gray-500 dark:text-gray-400" colSpan={2}>Totals</td>
+                    <td className="py-2 pr-4 text-right tabular-nums text-gray-800 dark:text-gray-100">
+                      {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
+                    </td>
+                    <td className="py-2 pr-4" />
+                    <td className="py-2 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100">
+                      {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           </div>
@@ -986,6 +1003,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
           {/* Line items table */}
           {lineItems.length > 0 ? (
             <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
@@ -993,6 +1011,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                     <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-36">Vendor</th>
                     <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Qty</th>
                     <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Unit Cost</th>
+                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28 whitespace-nowrap">Line Total</th>
                     <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Retail Price</th>
                     <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-24">Margin</th>
                     <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-44">Barcode</th>
@@ -1056,6 +1075,9 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                           </label>
                         )}
                       </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
+                        {formatCurrency(lineTotal(item.quantity, item.unitCost))}
+                      </td>
                       <td className="px-4 py-2.5 text-right">
                         <input
                           type="number"
@@ -1113,7 +1135,21 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr className="bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 font-semibold">
+                    <td className="px-4 py-2.5 text-gray-500 dark:text-gray-400" colSpan={2}>Totals</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-gray-800 dark:text-gray-100">
+                      {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
+                    </td>
+                    <td />
+                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100">
+                      {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
+                    </td>
+                    <td colSpan={4} />
+                  </tr>
+                </tfoot>
               </table>
+              </div>
             </div>
           ) : (
             <p className="text-sm text-gray-400 dark:text-gray-500 italic">No line items. Use the search above to add products.</p>

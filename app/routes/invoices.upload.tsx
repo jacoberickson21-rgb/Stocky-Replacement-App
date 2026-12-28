@@ -14,6 +14,7 @@ import { lookupProduct, updateInventoryItemCost, createDraftProduct, createDraft
 import type { DraftProductVariantInput } from "../services/shopify.server";
 import { findSkuConflict } from "../services/invoice-shopify-sync.server";
 import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
+import { lineTotal, formatCurrency } from "../utils/money";
 
 // Flexible CSV column lookup — checks multiple header name variants
 function findCsvColumn(row: Record<string, string>, candidates: string[]): string {
@@ -983,19 +984,6 @@ type ReviewAddedItem = {
   variantId: string | null;
   inventoryItemId: string | null;
 };
-
-// Display-only line total: qty × cost, blanks/NaN treated as 0, negatives preserved
-function lineTotal(qty: unknown, cost: unknown): number {
-  const q = Number(qty);
-  const c = Number(cost);
-  return (Number.isFinite(q) ? q : 0) * (Number.isFinite(c) ? c : 0);
-}
-
-function formatCurrency(n: number): string {
-  const v = Number.isFinite(n) ? n : 0;
-  const abs = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return v < 0 && abs !== "0.00" ? `-$${abs}` : `$${abs}`;
-}
 
 function cartesian<T>(arrays: T[][]): T[][] {
   return arrays.reduce<T[][]>(
