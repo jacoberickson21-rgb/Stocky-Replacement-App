@@ -53,7 +53,7 @@ export async function findSkuConflict(opts: {
   invoiceId?: number;
   lineItemId?: number;
 }): Promise<SkuConflict | null> {
-  const sku = opts.sku.trim();
+  const sku = (opts.sku ?? "").trim();
   if (!sku) return null;
   const db = getDb();
   const cacheHit = await db.productCache.findFirst({

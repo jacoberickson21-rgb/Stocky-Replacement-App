@@ -1492,35 +1492,23 @@ function ManualEntryForm({
   const [showDropdown, setShowDropdown] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [dropUp, setDropUp] = useState(false);
+  const searchDropdownRef = useRef<HTMLDivElement>(null);
 
-  // Flip the results dropdown above the input when there's under ~300px below and more room above
+  // The results dropdown always opens below the input. If its bottom would fall past the
+  // bottom of the window, scroll the page down just enough to show it (one-off, on open/results).
   useEffect(() => {
     if (!showDropdown) return;
-    function updateDirection() {
-      const el = searchInputRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const below = window.innerHeight - rect.bottom;
-      const above = rect.top;
-      setDropUp(below < 300 && above > below);
-    }
-    updateDirection();
-    window.addEventListener("resize", updateDirection);
-    window.addEventListener("scroll", updateDirection, true);
-    return () => {
-      window.removeEventListener("resize", updateDirection);
-      window.removeEventListener("scroll", updateDirection, true);
-    };
-  }, [showDropdown]);
+    const el = searchDropdownRef.current;
+    if (!el) return;
+    const overflow = el.getBoundingClientRect().bottom - window.innerHeight;
+    if (overflow > 0) window.scrollBy({ top: overflow + 8 });
+  }, [showDropdown, searchFetcher.data]);
 
-  // After adding an item: keep the search box focused and visible so the next add needs no scrolling
+  // After adding an item: keep the search box focused so the next add needs no clicking.
+  // Plain focus() lets the browser bring the input into view if it's off-screen.
   function refocusSearch() {
     requestAnimationFrame(() => {
-      const el = searchInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      searchInputRef.current?.focus();
     });
   }
 
@@ -1720,7 +1708,7 @@ function ManualEntryForm({
       ...prev,
       ...toAdd.map((result) => ({
         key: String(++keyCounter.current),
-        sku: result.sku,
+        sku: result.sku ?? "",
         description: result.productTitle,
         quantity: 1,
         unitCost: result.unitCost ?? 0,
@@ -2300,7 +2288,8 @@ function ManualEntryForm({
           )}
           {showDropdown && searchQuery.length >= 2 && (
             <div
-              className={`absolute z-10 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden ${dropUp ? "bottom-full mb-1" : "mt-1"}`}
+              ref={searchDropdownRef}
+              className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
               onMouseDown={(e) => e.preventDefault()}
             >
               <div className="max-h-64 overflow-y-auto">
@@ -3241,7 +3230,7 @@ function AddItemSection({
   function addFromSearch(result: ProductSearchResult) {
     onAdd({
       key: String(++keyCounter.current),
-      sku: result.sku,
+      sku: result.sku ?? "",
       description: result.productTitle,
       quantity: 1,
       unitCost: result.unitCost ?? 0,

@@ -76,7 +76,7 @@ export type ProductSearchResult = {
   productOptions: { id: string; name: string; values: string[] }[];
   variantTitle: string;
   variantId: string;
-  sku: string;
+  sku: string | null; // Shopify variants can have no SKU
   inventoryItemId: string;
   inventoryQty: number | null;
   unitCost: number | null;

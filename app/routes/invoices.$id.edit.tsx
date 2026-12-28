@@ -593,6 +593,27 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
   const searchResults: ProductSearchResult[] = Array.isArray(searchFetcher.data) ? searchFetcher.data : [];
   const isSearching = searchFetcher.state === "loading";
 
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchDropdownRef = useRef<HTMLDivElement>(null);
+
+  // The results dropdown always opens below the input. If its bottom would fall past the
+  // bottom of the window, scroll the page down just enough to show it (one-off, on open/results).
+  useEffect(() => {
+    if (!showDropdown) return;
+    const el = searchDropdownRef.current;
+    if (!el) return;
+    const overflow = el.getBoundingClientRect().bottom - window.innerHeight;
+    if (overflow > 0) window.scrollBy({ top: overflow + 8 });
+  }, [showDropdown, searchFetcher.data]);
+
+  // After adding an item: keep the search box focused so the next add needs no clicking.
+  // Plain focus() lets the browser bring the input into view if it's off-screen.
+  function refocusSearch() {
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }
+
   useEffect(() => {
     if (searchQuery.length < 2) { setShowDropdown(false); return; }
     const timer = setTimeout(() => {
@@ -624,7 +645,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
       {
         key: String(++keyCounter.current),
         dbId: null,
-        sku: result.sku,
+        sku: result.sku ?? "",
         description: result.productTitle,
         quantity: 1,
         unitCost: result.unitCost ?? 0,
@@ -646,6 +667,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
     ]);
     setSearchQuery("");
     setShowDropdown(false);
+    refocusSearch();
   }
 
   function toggleSelection(variantId: string) {
@@ -665,7 +687,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
       ...toAdd.map((result) => ({
         key: String(++keyCounter.current),
         dbId: null as number | null,
-        sku: result.sku,
+        sku: result.sku ?? "",
         description: result.productTitle,
         quantity: 1,
         unitCost: result.unitCost ?? 0,
@@ -688,6 +710,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
     setSelectedIds(new Set());
     setSearchQuery("");
     setShowDropdown(false);
+    refocusSearch();
   }
 
   function removeItem(key: string) {
@@ -906,103 +929,9 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
         <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
           <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200 mb-4">Line Items</h3>
 
-          {/* Product search */}
-          {shopifyVendorNames.length > 0 && (
-            <div className="mb-2">
-              <select
-                value={searchVendorFilter}
-                onChange={(e) => setSearchVendorFilter(e.target.value)}
-                className="border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
-              >
-                <option value="">All vendors</option>
-                {shopifyVendorNames.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div className="relative mb-4">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
-              onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
-              placeholder="Add Shopify product by name or SKU…"
-              className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-            />
-            {isSearching && (
-              <span className="absolute right-3 top-2.5 text-xs text-gray-400">Searching…</span>
-            )}
-            {showDropdown && searchQuery.length >= 2 && (
-              <div
-                className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
-                onMouseDown={(e) => e.preventDefault()}
-              >
-                <div className="max-h-64 overflow-y-auto">
-                  {groupedResults.length === 0 && !isSearching && (
-                    <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
-                  )}
-                  {groupedResults.map((group) => (
-                    <div key={group.productId}>
-                      {group.variants.map((result) => {
-                        const displayName =
-                          result.variantTitle && result.variantTitle !== "Default Title"
-                            ? `${result.productTitle} — ${result.variantTitle}`
-                            : result.productTitle;
-                        const isChecked = selectedIds.has(result.variantId);
-                        return (
-                          <div
-                            key={result.variantId}
-                            onClick={() => addShopifyItem(result)}
-                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleSelection(result.variantId)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                            />
-                            <div className="flex-1 min-w-0">
-                              <div>
-                                <span className="text-sm font-medium text-gray-800 dark:text-gray-100">{displayName}</span>
-                                {result.sku && (
-                                  <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
-                                )}
-                              </div>
-                              {result.vendor && (
-                                <div className="text-xs text-gray-400 dark:text-gray-500 truncate">{result.vendor}</div>
-                              )}
-                            </div>
-                            <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
-                              {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-                {selectedIds.size > 0 && (
-                  <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
-                    <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
-                    <button
-                      type="button"
-                      onClick={addSelected}
-                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
-                    >
-                      Add selected
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
           {/* Line items table */}
           {lineItems.length > 0 ? (
-            <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden">
+            <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden mb-4">
               <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
@@ -1152,8 +1081,104 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
               </div>
             </div>
           ) : (
-            <p className="text-sm text-gray-400 dark:text-gray-500 italic">No line items. Use the search above to add products.</p>
+            <p className="text-sm text-gray-400 dark:text-gray-500 italic mb-4">No line items. Use the search below to add products.</p>
           )}
+          {/* Product search */}
+          {shopifyVendorNames.length > 0 && (
+            <div className="mb-2">
+              <select
+                value={searchVendorFilter}
+                onChange={(e) => setSearchVendorFilter(e.target.value)}
+                className="border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
+              >
+                <option value="">All vendors</option>
+                {shopifyVendorNames.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="relative mb-4">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
+              onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
+              ref={searchInputRef}
+              placeholder="Add Shopify product by name or SKU…"
+              className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
+            />
+            {isSearching && (
+              <span className="absolute right-3 top-2.5 text-xs text-gray-400">Searching…</span>
+            )}
+            {showDropdown && searchQuery.length >= 2 && (
+              <div
+                ref={searchDropdownRef}
+                className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                <div className="max-h-64 overflow-y-auto">
+                  {groupedResults.length === 0 && !isSearching && (
+                    <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
+                  )}
+                  {groupedResults.map((group) => (
+                    <div key={group.productId}>
+                      {group.variants.map((result) => {
+                        const displayName =
+                          result.variantTitle && result.variantTitle !== "Default Title"
+                            ? `${result.productTitle} — ${result.variantTitle}`
+                            : result.productTitle;
+                        const isChecked = selectedIds.has(result.variantId);
+                        return (
+                          <div
+                            key={result.variantId}
+                            onClick={() => addShopifyItem(result)}
+                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelection(result.variantId)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div>
+                                <span className="text-sm font-medium text-gray-800 dark:text-gray-100">{displayName}</span>
+                                {result.sku && (
+                                  <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
+                                )}
+                              </div>
+                              {result.vendor && (
+                                <div className="text-xs text-gray-400 dark:text-gray-500 truncate">{result.vendor}</div>
+                              )}
+                            </div>
+                            <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
+                              {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                {selectedIds.size > 0 && (
+                  <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
+                    <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
+                    <button
+                      type="button"
+                      onClick={addSelected}
+                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
+                    >
+                      Add selected
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
         </div>
         )} {/* end headerOnlyMode ternary */}
 

@@ -472,6 +472,27 @@ function CreditInvoiceBuilder({
   const searchResults: ProductSearchResult[] = Array.isArray(searchFetcher.data) ? searchFetcher.data : [];
   const isSearching = searchFetcher.state === "loading";
 
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchDropdownRef = useRef<HTMLDivElement>(null);
+
+  // The results dropdown always opens below the input. If its bottom would fall past the
+  // bottom of the window, scroll the page down just enough to show it (one-off, on open/results).
+  useEffect(() => {
+    if (!showDropdown) return;
+    const el = searchDropdownRef.current;
+    if (!el) return;
+    const overflow = el.getBoundingClientRect().bottom - window.innerHeight;
+    if (overflow > 0) window.scrollBy({ top: overflow + 8 });
+  }, [showDropdown, searchFetcher.data]);
+
+  // After adding an item: keep the search box focused so the next add needs no clicking.
+  // Plain focus() lets the browser bring the input into view if it's off-screen.
+  function refocusSearch() {
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }
+
   useEffect(() => {
     if (searchQuery.length < 2) { setShowDropdown(false); return; }
     const timer = setTimeout(() => {
@@ -503,7 +524,7 @@ function CreditInvoiceBuilder({
       ...prev,
       {
         key: String(++keyCounter.current),
-        sku: result.sku,
+        sku: result.sku ?? "",
         description: result.productTitle,
         quantity: 1,
         unitCost: result.unitCost ?? 0,
@@ -517,6 +538,7 @@ function CreditInvoiceBuilder({
     setSearchQuery("");
     setShowDropdown(false);
     setSelectedIds(new Set());
+    refocusSearch();
   }
 
   function addSelected() {
@@ -526,7 +548,7 @@ function CreditInvoiceBuilder({
       ...prev,
       ...toAdd.map((result) => ({
         key: String(++keyCounter.current),
-        sku: result.sku,
+        sku: result.sku ?? "",
         description: result.productTitle,
         quantity: 1,
         unitCost: result.unitCost ?? 0,
@@ -540,6 +562,7 @@ function CreditInvoiceBuilder({
     setSelectedIds(new Set());
     setSearchQuery("");
     setShowDropdown(false);
+    refocusSearch();
   }
 
   function addCustomItem() {
@@ -567,6 +590,7 @@ function CreditInvoiceBuilder({
     setCustomQuantity("1");
     setCustomUnitCost("");
     setShowCustomForm(false);
+    refocusSearch();
   }
 
   function removeItem(key: string) {
@@ -635,6 +659,112 @@ function CreditInvoiceBuilder({
           </div>
         </div>
 
+        {/* Line items table */}
+        {lineItems.length > 0 && (
+          <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden mb-4">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
+                  <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400">Product / SKU</th>
+                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Qty Returned</th>
+                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Unit Cost</th>
+                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Line Total</th>
+                  <th className="w-10" />
+                </tr>
+              </thead>
+              <tbody>
+                {lineItems.map((item, idx) => {
+                  const lineTotal = -(item.quantity * item.unitCost);
+                  return (
+                    <tr key={item.key} className={idx < lineItems.length - 1 ? "border-b border-gray-100 dark:border-gray-700" : ""}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-gray-800 dark:text-gray-100">{item.description}</div>
+                        {item.variantTitle && (
+                          <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
+                        )}
+                        {item.sku && (
+                          <div className="font-mono text-xs text-gray-400 dark:text-gray-500">{item.sku}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={item.quantity}
+                          onChange={(e) => updateQty(item.key, Math.max(1, parseInt(e.target.value) || 1))}
+                          className="w-20 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.unitCost}
+                          onChange={(e) => updateCost(item.key, parseFloat(e.target.value) || 0)}
+                          className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-medium text-red-600 dark:text-red-400 tabular-nums">
+                        {fmtCurrency(lineTotal)}
+                      </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.key)}
+                          className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors text-lg leading-none"
+                          aria-label="Remove"
+                        >
+                          ×
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-3 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-gray-500 dark:text-gray-400">Adjustments</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={adjustments}
+                  onChange={(e) => setAdjustments(e.target.value)}
+                  placeholder="0.00"
+                  className="w-28 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <span className="text-xs text-gray-400 dark:text-gray-500">Can be negative</span>
+              </div>
+              <div className="text-sm text-right">
+                {adjustmentsVal !== 0 && (
+                  <>
+                    <div className="text-gray-500 dark:text-gray-400">
+                      Subtotal: <span className="font-mono tabular-nums">{fmtCurrency(-subtotal)}</span>
+                    </div>
+                    <div className="text-gray-500 dark:text-gray-400">
+                      Adjustments: <span className="font-mono tabular-nums">{fmtCurrency(-adjustmentsVal)}</span>
+                    </div>
+                  </>
+                )}
+                <div>
+                  <span className="text-gray-500 dark:text-gray-400 mr-3">Total Credit</span>
+                  <span className="font-semibold text-red-600 dark:text-red-400 text-base tabular-nums">
+                    {fmtCurrency(-totalCredit)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {lineItems.length === 0 && (
+          <p className="text-sm text-gray-400 dark:text-gray-500 mb-4 text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl">
+            Search for products below to add line items.
+          </p>
+        )}
+
         {/* Product search */}
         <div className="mb-4">
           <div className="relative">
@@ -644,6 +774,7 @@ function CreditInvoiceBuilder({
               onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
               onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
+              ref={searchInputRef}
               placeholder="Add product by name or SKU…"
               className={`${inputCls} w-full`}
             />
@@ -652,6 +783,7 @@ function CreditInvoiceBuilder({
             )}
             {showDropdown && searchQuery.length >= 2 && (
               <div
+                ref={searchDropdownRef}
                 className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
                 onMouseDown={(e) => e.preventDefault()}
               >
@@ -803,112 +935,6 @@ function CreditInvoiceBuilder({
             </div>
           )}
         </div>
-
-        {/* Line items table */}
-        {lineItems.length > 0 && (
-          <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden mb-4">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                  <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400">Product / SKU</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Qty Returned</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Unit Cost</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Line Total</th>
-                  <th className="w-10" />
-                </tr>
-              </thead>
-              <tbody>
-                {lineItems.map((item, idx) => {
-                  const lineTotal = -(item.quantity * item.unitCost);
-                  return (
-                    <tr key={item.key} className={idx < lineItems.length - 1 ? "border-b border-gray-100 dark:border-gray-700" : ""}>
-                      <td className="px-4 py-2.5">
-                        <div className="font-medium text-gray-800 dark:text-gray-100">{item.description}</div>
-                        {item.variantTitle && (
-                          <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
-                        )}
-                        {item.sku && (
-                          <div className="font-mono text-xs text-gray-400 dark:text-gray-500">{item.sku}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={item.quantity}
-                          onChange={(e) => updateQty(item.key, Math.max(1, parseInt(e.target.value) || 1))}
-                          className="w-20 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.unitCost}
-                          onChange={(e) => updateCost(item.key, parseFloat(e.target.value) || 0)}
-                          className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-medium text-red-600 dark:text-red-400 tabular-nums">
-                        {fmtCurrency(lineTotal)}
-                      </td>
-                      <td className="px-4 py-2.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => removeItem(item.key)}
-                          className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors text-lg leading-none"
-                          aria-label="Remove"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-3 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <label className="text-sm text-gray-500 dark:text-gray-400">Adjustments</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={adjustments}
-                  onChange={(e) => setAdjustments(e.target.value)}
-                  placeholder="0.00"
-                  className="w-28 text-right border border-gray-300 dark:border-gray-600 rounded px-2 py-1 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                />
-                <span className="text-xs text-gray-400 dark:text-gray-500">Can be negative</span>
-              </div>
-              <div className="text-sm text-right">
-                {adjustmentsVal !== 0 && (
-                  <>
-                    <div className="text-gray-500 dark:text-gray-400">
-                      Subtotal: <span className="font-mono tabular-nums">{fmtCurrency(-subtotal)}</span>
-                    </div>
-                    <div className="text-gray-500 dark:text-gray-400">
-                      Adjustments: <span className="font-mono tabular-nums">{fmtCurrency(-adjustmentsVal)}</span>
-                    </div>
-                  </>
-                )}
-                <div>
-                  <span className="text-gray-500 dark:text-gray-400 mr-3">Total Credit</span>
-                  <span className="font-semibold text-red-600 dark:text-red-400 text-base tabular-nums">
-                    {fmtCurrency(-totalCredit)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {lineItems.length === 0 && (
-          <p className="text-sm text-gray-400 dark:text-gray-500 mb-4 text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl">
-            Search for products above to add line items.
-          </p>
-        )}
 
         <div className="flex justify-end gap-2">
           <button

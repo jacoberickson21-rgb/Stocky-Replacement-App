@@ -19,23 +19,25 @@ export function SkuEditor({
   lineItemId,
   savedSku,
 }: {
-  sku: string;
+  // Shopify variants can have no SKU (null), so every SKU prop tolerates null/undefined
+  sku: string | null | undefined;
   onChange: (value: string) => void;
   variantId: string | null;
   // The SKU the line started with (Shopify's SKU for linked lines)
-  originalSku: string;
+  originalSku: string | null | undefined;
   pushToShopify: boolean;
   onPushChange: (checked: boolean) => void;
   duplicateOnInvoice: boolean;
   invoiceId?: number;
   lineItemId?: number;
   // Baseline for the "can't blank a linked SKU" rule; defaults to originalSku
-  savedSku?: string;
+  savedSku?: string | null;
 }) {
   const linked = !!variantId;
-  const trimmed = sku.trim();
-  const changed = trimmed !== originalSku.trim();
-  const blankBaseline = (savedSku ?? originalSku).trim();
+  const skuValue = sku ?? "";
+  const trimmed = skuValue.trim();
+  const changed = trimmed !== (originalSku ?? "").trim();
+  const blankBaseline = (savedSku ?? originalSku ?? "").trim();
   const blankOnLinked = linked && trimmed === "" && blankBaseline !== "";
 
   const checkFetcher = useFetcher<SkuCheckResult>();
@@ -70,7 +72,7 @@ export function SkuEditor({
     <div className="mt-0.5">
       <input
         type="text"
-        value={sku}
+        value={skuValue}
         onChange={(e) => onChange(e.target.value)}
         onBlur={(e) => { if (e.target.value !== e.target.value.trim()) onChange(e.target.value.trim()); }}
         placeholder="SKU"
@@ -106,10 +108,10 @@ export function SkuEditor({
 
 // Lower-cased trimmed SKUs that appear on more than one line (ignoring blanks and
 // lines that link to the same Shopify variant).
-export function duplicateSkuLineKeys(lines: { key: string; sku: string; variantId: string | null }[]): Set<string> {
+export function duplicateSkuLineKeys(lines: { key: string; sku: string | null | undefined; variantId: string | null }[]): Set<string> {
   const byKey = new Map<string, { key: string; variantId: string | null }[]>();
   for (const l of lines) {
-    const k = l.sku.trim().toLowerCase();
+    const k = (l.sku ?? "").trim().toLowerCase();
     if (!k) continue;
     const arr = byKey.get(k) ?? [];
     arr.push({ key: l.key, variantId: l.variantId });
