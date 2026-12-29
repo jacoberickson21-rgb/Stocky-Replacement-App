@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type React from "react";
 import { useFetcher } from "react-router";
 
 type SkuCheckResult = { sku: string; conflict: string | null };
@@ -18,6 +19,7 @@ export function SkuEditor({
   invoiceId,
   lineItemId,
   savedSku,
+  variant = "default",
 }: {
   // Shopify variants can have no SKU (null), so every SKU prop tolerates null/undefined
   sku: string | null | undefined;
@@ -32,6 +34,9 @@ export function SkuEditor({
   lineItemId?: number;
   // Baseline for the "can't blank a linked SKU" rule; defaults to originalSku
   savedSku?: string | null;
+  // "chip": compact SKU chip input for the Edit Invoice grid. Returns the input and the
+  // messages as two siblings so the caller's grid can place them (chip | text column).
+  variant?: "default" | "chip";
 }) {
   const linked = !!variantId;
   const skuValue = sku ?? "";
@@ -68,17 +73,11 @@ export function SkuEditor({
 
   const invalid = blankOnLinked || duplicateOnInvoice || !!variantConflict;
 
-  return (
-    <div className="mt-0.5">
-      <input
-        type="text"
-        value={skuValue}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={(e) => { if (e.target.value !== e.target.value.trim()) onChange(e.target.value.trim()); }}
-        placeholder="SKU"
-        aria-invalid={invalid || undefined}
-        className={`w-full font-mono text-xs border rounded px-1.5 py-0.5 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${invalid ? "border-amber-400 dark:border-amber-500" : "border-gray-300 dark:border-gray-600"}`}
-      />
+  const onInputChange = (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value);
+  const onInputBlur = (e: React.FocusEvent<HTMLInputElement>) => { if (e.target.value !== e.target.value.trim()) onChange(e.target.value.trim()); };
+
+  const messages = (
+    <>
       {blankOnLinked && (
         <p className="mt-0.5 text-[11px] leading-tight text-red-600 dark:text-red-400">SKU can't be blank on a linked line (was "{blankBaseline}").</p>
       )}
@@ -102,6 +101,45 @@ export function SkuEditor({
           </span>
         </label>
       )}
+    </>
+  );
+
+  if (variant === "chip") {
+    // Fixed 68x26 chip: shrink the font (min 10.5px) for longer SKUs instead of widening
+    const len = skuValue.length;
+    const fontSize = len <= 6 ? 11.5 : len === 7 ? 11 : 10.5;
+    const hasMessages = blankOnLinked || duplicateOnInvoice || !!variantConflict || (linked && changed);
+    return (
+      <>
+        <input
+          type="text"
+          value={skuValue}
+          onChange={onInputChange}
+          onBlur={onInputBlur}
+          placeholder="SKU"
+          aria-label="SKU"
+          title={skuValue || undefined}
+          aria-invalid={invalid || undefined}
+          className={`ie-sku-chip${len > 9 ? " ie-sku-chip--long" : ""}`}
+          style={{ fontSize }}
+        />
+        {hasMessages && <div className="ie-sku-msgs">{messages}</div>}
+      </>
+    );
+  }
+
+  return (
+    <div className="mt-0.5">
+      <input
+        type="text"
+        value={skuValue}
+        onChange={onInputChange}
+        onBlur={onInputBlur}
+        placeholder="SKU"
+        aria-invalid={invalid || undefined}
+        className={`w-full font-mono text-xs border rounded px-1.5 py-0.5 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${invalid ? "border-amber-400 dark:border-amber-500" : "border-gray-300 dark:border-gray-600"}`}
+      />
+      {messages}
     </div>
   );
 }
