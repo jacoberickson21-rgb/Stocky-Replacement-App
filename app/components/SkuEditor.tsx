@@ -80,24 +80,24 @@ export function SkuEditor({
         className={`w-full font-mono text-xs border rounded px-1.5 py-0.5 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${invalid ? "border-amber-400 dark:border-amber-500" : "border-gray-300 dark:border-gray-600"}`}
       />
       {blankOnLinked && (
-        <p className="mt-0.5 text-xs text-red-600 dark:text-red-400">SKU can't be blank on a linked line (was "{blankBaseline}").</p>
+        <p className="mt-0.5 text-[11px] leading-tight text-red-600 dark:text-red-400">SKU can't be blank on a linked line (was "{blankBaseline}").</p>
       )}
       {duplicateOnInvoice && !blankOnLinked && (
-        <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">Same SKU as another line on this invoice.</p>
+        <p className="mt-0.5 text-[11px] leading-tight text-amber-700 dark:text-amber-400">Same SKU as another line on this invoice.</p>
       )}
       {variantConflict && (
-        <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{variantConflict}.</p>
+        <p className="mt-0.5 text-[11px] leading-tight text-amber-700 dark:text-amber-400">{variantConflict}.</p>
       )}
       {linked && changed && (
-        <label className={`mt-1 flex items-center gap-1.5 ${canPush ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+        <label className={`mt-1 flex items-start gap-1 ${canPush ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
           <input
             type="checkbox"
             checked={pushToShopify && canPush}
             disabled={!canPush}
             onChange={(e) => onPushChange(e.target.checked)}
-            className="h-3 w-3 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
+            className="mt-0.5 h-3 w-3 shrink-0 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
           />
-          <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
+          <span className="text-[11px] leading-tight text-gray-500 dark:text-gray-400">
             Also update SKU in Shopify{checking ? " (checking…)" : ""}
           </span>
         </label>

@@ -2,6 +2,10 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { SkuEditor } from "./SkuEditor";
 import { SimpleBarcodeInput } from "./SimpleBarcodeInput";
 import { lineTotal, formatCurrency } from "../utils/money";
+import {
+  LINE_COL_WIDTH, LineItemTableFrame, LineMargin, LineProductName, lineCell, lineCheckBox, lineCheckLabel, lineCheckText,
+  lineFooterCell, lineFooterFirst, lineFooterLast, lineMarginCell, lineNumInput, lineTextInput, lineValueCell, type LineCol,
+} from "./LineItemTableParts";
 
 // One line of the manual invoice builder (also what the draft autosave stores).
 export type ManualLineItem = {
@@ -142,7 +146,6 @@ export type VendorOption = { id: string; name: string };
 
 type RowProps = {
   item: ManualLineItem;
-  isLast: boolean;
   multiVendorMode: boolean;
   vendorOptions: VendorOption[];
   vendorNames: Record<string, string>;
@@ -151,25 +154,7 @@ type RowProps = {
   onRemove: (key: string) => void;
 };
 
-const cellPad = "px-2 py-2 align-top";
-const numInput =
-  "w-full min-w-0 text-right border border-gray-300 dark:border-gray-600 rounded-md px-1.5 py-1 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100";
-
-function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendorNames, duplicateSku, onUpdate, onRemove }: RowProps) {
-  const fullName = item.variantTitle ? `${item.description} — ${item.variantTitle}` : item.description;
-  const rp = item.retailPrice;
-  const uc = item.unitCost;
-  let margin: ReactNode = <span className="text-gray-400 dark:text-gray-500">—</span>;
-  if (rp && uc && Number.isFinite(rp) && Number.isFinite(uc)) {
-    const pct = ((rp - uc) / rp) * 100;
-    const cls = pct >= 40
-      ? "text-green-600 dark:text-green-400 font-medium"
-      : pct >= 20
-      ? "text-amber-600 dark:text-amber-400 font-medium"
-      : "text-red-600 dark:text-red-400 font-medium";
-    // Drop the decimal for extreme values (e.g. -1135%) so it fits the narrow column
-    margin = <span className={`tabular-nums ${cls}`} title={`${pct.toFixed(1)}%`}>{Math.abs(pct) >= 100 ? pct.toFixed(0) : pct.toFixed(1)}%</span>;
-  }
+function ManualLineItemRow({ item, multiVendorMode, vendorOptions, vendorNames, duplicateSku, onUpdate, onRemove }: RowProps) {
   // The row's vendor stays selectable even if it was unticked in the header.
   const rowVendorOptions =
     item.vendorId && !vendorOptions.some((v) => v.id === item.vendorId)
@@ -177,12 +162,9 @@ function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendo
       : vendorOptions;
 
   return (
-    <tr className={isLast ? "" : "border-b border-gray-100 dark:border-gray-700"} data-line-key={item.key}>
-      <td className={`${cellPad} min-w-0`}>
-        <div className="font-medium text-gray-800 dark:text-gray-100 truncate" title={fullName}>{item.description}</div>
-        {item.variantTitle && (
-          <div className="text-xs text-gray-500 dark:text-gray-400 truncate" title={item.variantTitle}>{item.variantTitle}</div>
-        )}
+    <tr data-line-key={item.key}>
+      <td className={`${lineCell} min-w-0`}>
+        <LineProductName name={item.description} variantTitle={item.variantTitle} />
         <SkuEditor
           sku={item.sku}
           onChange={(v) => onUpdate(item.key, { sku: v })}
@@ -199,7 +181,7 @@ function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendo
         )}
       </td>
       {multiVendorMode && (
-        <td className={cellPad}>
+        <td className={lineCell}>
           <select
             value={item.vendorId}
             onChange={(e) => onUpdate(item.key, { vendorId: e.target.value })}
@@ -211,17 +193,17 @@ function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendo
           </select>
         </td>
       )}
-      <td className={cellPad}>
+      <td className={lineCell}>
         <input
           type="number"
           min="1"
           value={item.quantity}
           onChange={(e) => onUpdate(item.key, { quantity: Number(e.target.value) })}
           aria-label="Quantity"
-          className={numInput}
+          className={lineNumInput}
         />
       </td>
-      <td className={cellPad}>
+      <td className={lineCell}>
         <input
           type="number"
           min="0"
@@ -229,24 +211,24 @@ function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendo
           value={item.unitCost}
           onChange={(e) => onUpdate(item.key, { unitCost: Number(e.target.value) })}
           aria-label="Unit cost"
-          className={numInput}
+          className={lineNumInput}
         />
         {item.inventoryItemId !== null && item.unitCost !== (item.shopifyCost ?? 0) && (
-          <label className="mt-1 flex items-start justify-end gap-1 cursor-pointer text-right">
+          <label className={lineCheckLabel}>
             <input
               type="checkbox"
               checked={item.updateShopifyCost}
               onChange={() => onUpdate(item.key, { updateShopifyCost: !item.updateShopifyCost })}
-              className="mt-0.5 h-3 w-3 shrink-0 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
+              className={lineCheckBox}
             />
-            <span className="text-[11px] leading-tight text-gray-500 dark:text-gray-400">Update Shopify cost</span>
+            <span className={lineCheckText}>Update Shopify cost</span>
           </label>
         )}
       </td>
-      <td className={`${cellPad} pt-3 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300`} data-col="line-total">
+      <td className={`${lineValueCell} text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300`} data-col="line-total">
         {formatCurrency(lineTotal(item.quantity, item.unitCost))}
       </td>
-      <td className={cellPad}>
+      <td className={lineCell}>
         <input
           type="number"
           min="0"
@@ -255,19 +237,19 @@ function ManualLineItemRow({ item, isLast, multiVendorMode, vendorOptions, vendo
           onChange={(e) => onUpdate(item.key, { retailPrice: e.target.value ? Number(e.target.value) : null })}
           placeholder="—"
           aria-label="Retail price"
-          className={numInput}
+          className={lineNumInput}
         />
       </td>
-      <td className="px-1 py-2 pt-3 align-top text-right text-sm whitespace-nowrap">{margin}</td>
-      <td className={cellPad}>
+      <td className={lineMarginCell}><LineMargin retail={item.retailPrice} cost={item.unitCost} /></td>
+      <td className={lineCell}>
         <SimpleBarcodeInput
           value={item.barcode}
           onChange={(v) => onUpdate(item.key, { barcode: v })}
           placeholder="Scan or type…"
-          inputClassName="w-full min-w-0 border border-gray-300 dark:border-gray-600 rounded-md px-1.5 py-1 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
+          inputClassName={lineTextInput}
         />
       </td>
-      <td className={`${cellPad} pt-2.5 text-center`}>
+      <td className={`${lineCell} pt-2.5 text-center`}>
         <button
           type="button"
           onClick={() => onRemove(item.key)}
@@ -315,9 +297,8 @@ export function ManualLineItemsTable(props: TableProps) {
   );
 }
 
-// Fixed column widths so every column fits at laptop widths; the search row (passed in)
-// sits directly under the last line, and the totals row under that. Horizontal scroll
-// only kicks in below the lg breakpoint.
+// Layout comes from LineItemTableParts (shared with Edit Invoice): fixed column widths,
+// search row directly under the last line, totals row under that.
 function ManualLineItemsTableInner({
   items,
   multiVendorMode,
@@ -328,95 +309,68 @@ function ManualLineItemsTableInner({
   onRemove,
   searchRow,
 }: TableProps) {
-  const colCount = multiVendorMode ? 9 : 8;
-  const th = "px-2 py-2 text-xs font-medium text-gray-600 dark:text-gray-400 whitespace-nowrap";
+  const columns: LineCol[] = [
+    { key: "product", label: "Product / SKU" },
+    ...(multiVendorMode ? [{ key: "vendor", label: "Vendor", width: LINE_COL_WIDTH.vendor }] : []),
+    { key: "qty", label: "Qty", align: "right", width: LINE_COL_WIDTH.qty },
+    { key: "unitCost", label: "Unit Cost", align: "right", width: LINE_COL_WIDTH.unitCost },
+    { key: "lineTotal", label: "Line Total", align: "right", width: LINE_COL_WIDTH.lineTotal },
+    { key: "retail", label: "Retail Price", align: "right", width: LINE_COL_WIDTH.retail },
+    { key: "margin", label: "Margin", align: "right", width: LINE_COL_WIDTH.margin },
+    { key: "barcode", label: "Barcode", width: LINE_COL_WIDTH.barcode },
+    { key: "remove", label: "", width: LINE_COL_WIDTH.remove },
+  ];
+  const colCount = columns.length;
   return (
-    <div className="border border-gray-200 dark:border-gray-700 rounded-xl">
-      <div className="overflow-x-auto lg:overflow-visible rounded-xl">
-        <table className="w-full table-fixed text-sm min-w-[780px] lg:min-w-0" data-testid="manual-line-items">
-          <colgroup>
-            <col />
-            {/* Slightly narrower below xl (1280px) so Product keeps room on smaller laptops */}
-            {multiVendorMode && <col className="w-[100px] xl:w-[120px]" />}
-            <col className="w-[60px] xl:w-[68px]" />
-            <col className="w-[88px] xl:w-[96px]" />
-            <col className="w-[88px] xl:w-[92px]" />
-            <col className="w-[84px] xl:w-[90px]" />
-            <col className="w-[60px] xl:w-[64px]" />
-            <col className="w-[124px] xl:w-[160px]" />
-            <col className="w-[32px] xl:w-[36px]" />
-          </colgroup>
-          <thead>
-            <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-              <th className={`${th} text-left rounded-tl-xl`}>Product / SKU</th>
-              {multiVendorMode && <th className={`${th} text-left`}>Vendor</th>}
-              <th className={`${th} text-right`}>Qty</th>
-              <th className={`${th} text-right`}>Unit Cost</th>
-              <th className={`${th} text-right`}>Line Total</th>
-              <th className={`${th} text-right`}>Retail Price</th>
-              <th className={`${th} text-right`}>Margin</th>
-              <th className={`${th} text-left`}>Barcode</th>
-              <th className={`${th} rounded-tr-xl`} aria-label="Remove" />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item, idx) => (
-              <SafeBoundary
-                key={item.key}
-                label="ManualLineItems"
-                context={item}
-                resetKey={item}
-                fallback={(error) => {
-                  // Only plain strings here: the fallback must not trip over the same bad value
-                  const safe = (v: unknown) => { try { return typeof v === "string" ? v : JSON.stringify(v) ?? ""; } catch { return ""; } };
-                  const label = [safe(item.description) || "no description", item.sku ? `SKU ${safe(item.sku)}` : "", safe(item.variantId)].filter(Boolean).join(", ");
-                  return (
-                    <tr className="border-b border-gray-100 dark:border-gray-700 bg-red-50 dark:bg-red-950/30">
-                      <td colSpan={colCount} className="px-3 py-2 text-xs text-red-700 dark:text-red-300">
-                        This line couldn't be displayed ({label}): {safe(error?.message)}. Details are in the browser console.{" "}
-                        <button type="button" onClick={() => onRemove(item.key)} className="font-semibold underline">Remove line</button>
-                      </td>
-                    </tr>
-                  );
-                }}
-              >
-                <ManualLineItemRow
-                  item={item}
-                  isLast={idx === items.length - 1}
-                  multiVendorMode={multiVendorMode}
-                  vendorOptions={vendorOptions}
-                  vendorNames={vendorNames}
-                  duplicateSku={dupSkuLineKeys.has(item.key)}
-                  onUpdate={onUpdate}
-                  onRemove={onRemove}
-                />
-              </SafeBoundary>
-            ))}
-          </tbody>
-          <tbody>
-            <tr className={items.length > 0 ? "border-t border-gray-200 dark:border-gray-700" : ""}>
-              <td colSpan={colCount} className="px-2 py-2 bg-indigo-50/40 dark:bg-indigo-950/10" data-testid="manual-search-row">
-                {searchRow}
-              </td>
-            </tr>
-          </tbody>
-          {items.length > 0 && (
-            <tfoot>
-              <tr className="bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 font-semibold">
-                <td className="px-2 py-2 text-gray-500 dark:text-gray-400 rounded-bl-xl" colSpan={multiVendorMode ? 2 : 1}>Totals</td>
-                <td className="px-2 py-2 text-right tabular-nums text-gray-800 dark:text-gray-100">
-                  {items.reduce((s, i) => s + (Number.isFinite(Number(i.quantity)) ? Number(i.quantity) : 0), 0)}
+    <LineItemTableFrame
+      testId="manual-line-items"
+      columns={columns}
+      hasRows={items.length > 0}
+      rows={items.map((item) => (
+        <SafeBoundary
+          key={item.key}
+          label="ManualLineItems"
+          context={item}
+          resetKey={item}
+          fallback={(error) => {
+            // Only plain strings here: the fallback must not trip over the same bad value
+            const safe = (v: unknown) => { try { return typeof v === "string" ? v : JSON.stringify(v) ?? ""; } catch { return ""; } };
+            const label = [safe(item.description) || "no description", item.sku ? `SKU ${safe(item.sku)}` : "", safe(item.variantId)].filter(Boolean).join(", ");
+            return (
+              <tr className="bg-red-50 dark:bg-red-950/30">
+                <td colSpan={colCount} className="px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                  This line couldn't be displayed ({label}): {safe(error?.message)}. Details are in the browser console.{" "}
+                  <button type="button" onClick={() => onRemove(item.key)} className="font-semibold underline">Remove line</button>
                 </td>
-                <td />
-                <td className="px-2 py-2 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100" data-testid="manual-subtotal">
-                  {formatCurrency(items.reduce((s, i) => s + lineTotal(i.quantity, i.unitCost), 0))}
-                </td>
-                <td colSpan={4} className="rounded-br-xl" />
               </tr>
-            </tfoot>
-          )}
-        </table>
-      </div>
-    </div>
+            );
+          }}
+        >
+          <ManualLineItemRow
+            item={item}
+            multiVendorMode={multiVendorMode}
+            vendorOptions={vendorOptions}
+            vendorNames={vendorNames}
+            duplicateSku={dupSkuLineKeys.has(item.key)}
+            onUpdate={onUpdate}
+            onRemove={onRemove}
+          />
+        </SafeBoundary>
+      ))}
+      searchRow={searchRow}
+      footer={
+        <>
+          <td className={`${lineFooterCell} ${lineFooterFirst} text-gray-500 dark:text-gray-400`} colSpan={multiVendorMode ? 2 : 1}>Totals</td>
+          <td className={`${lineFooterCell} text-right tabular-nums text-gray-800 dark:text-gray-100`}>
+            {items.reduce((s, i) => s + (Number.isFinite(Number(i.quantity)) ? Number(i.quantity) : 0), 0)}
+          </td>
+          <td />
+          <td className={`${lineFooterCell} text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100`} data-testid="manual-subtotal">
+            {formatCurrency(items.reduce((s, i) => s + lineTotal(i.quantity, i.unitCost), 0))}
+          </td>
+          <td colSpan={4} className={lineFooterLast} />
+        </>
+      }
+    />
   );
 }

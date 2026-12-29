@@ -10,6 +10,11 @@ import { createDraftProduct, createDraftProductWithVariants, updateInventoryItem
 import type { DraftProductVariantInput } from "../services/shopify.server";
 import { findSkuConflict } from "../services/invoice-shopify-sync.server";
 import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
+import { SimpleBarcodeInput } from "../components/SimpleBarcodeInput";
+import {
+  LINE_COL_WIDTH, LineItemTableFrame, LineMargin, LineProductName, lineCell, lineCheckBox, lineCheckLabel, lineCheckText,
+  lineFooterCell, lineFooterFirst, lineFooterLast, lineMarginCell, lineNumInput, lineTextInput, lineValueCell,
+} from "../components/LineItemTableParts";
 import { lineTotal, formatCurrency } from "../utils/money";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
@@ -462,43 +467,6 @@ function PaymentTermsFields({
   );
 }
 
-function BarcodeIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="2" y="4" width="3" height="16" rx="0.5" />
-      <rect x="7" y="4" width="1.5" height="16" rx="0.5" />
-      <rect x="10.5" y="4" width="3" height="16" rx="0.5" />
-      <rect x="15.5" y="4" width="1.5" height="16" rx="0.5" />
-      <rect x="19" y="4" width="3" height="16" rx="0.5" />
-    </svg>
-  );
-}
-
-function BarcodeInput({
-  value,
-  onChange,
-  placeholder = "Scan or type…",
-  inputClassName = "",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  inputClassName?: string;
-}) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <BarcodeIcon className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-      <input
-        type="text"
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        className={inputClassName}
-      />
-    </div>
-  );
-}
-
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 type Vendor = { id: number; name: string; shopifyVendorName: string | null; supplierId: number | null };
@@ -758,7 +726,7 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
   const showBreakdown = shippingVal !== 0 || adjustmentsVal !== 0;
 
   return (
-    <main className="p-8 max-w-5xl mx-auto">
+    <main className="p-6 xl:p-8 max-w-6xl mx-auto">
       <div className="flex items-center gap-3 mb-6">
         <Link
           to={`/invoices/${invoice.id}`}
@@ -881,304 +849,301 @@ export default function InvoiceEditPage({ loaderData }: Route.ComponentProps) {
 
         {/* Line items */}
         {headerOnlyMode ? (
-          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 xl:p-6">
             <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2">Line Items</h3>
             <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-3 py-2 mb-4">
               Line items are locked for {invoice.status} invoices. Quantities cannot be changed after receiving.
             </p>
-            <div className="overflow-x-auto">
-              <table className="min-w-full text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-700">
-                    <th className="py-2 pr-4 text-left text-xs font-medium text-gray-500 dark:text-gray-400">SKU</th>
-                    <th className="py-2 pr-4 text-left text-xs font-medium text-gray-500 dark:text-gray-400">Description</th>
-                    <th className="py-2 pr-4 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Qty</th>
-                    <th className="py-2 pr-4 text-right text-xs font-medium text-gray-500 dark:text-gray-400">Unit Cost</th>
-                    <th className="py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">Line Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {lineItems.map((item) => (
-                    <tr key={item.key}>
-                      <td className="py-2 pr-4 text-gray-500 dark:text-gray-400 font-mono text-xs">{item.sku || "—"}</td>
-                      <td className="py-2 pr-4 text-gray-800 dark:text-gray-200">{item.description}</td>
-                      <td className="py-2 pr-4 text-right text-gray-800 dark:text-gray-200">{item.quantity}</td>
-                      <td className="py-2 pr-4 text-right text-gray-800 dark:text-gray-200">${item.unitCost.toFixed(2)}</td>
-                      <td className="py-2 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-200">
-                        {formatCurrency(lineTotal(item.quantity, item.unitCost))}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t border-gray-200 dark:border-gray-700 font-semibold">
-                    <td className="py-2 pr-4 text-xs text-gray-500 dark:text-gray-400" colSpan={2}>Totals</td>
-                    <td className="py-2 pr-4 text-right tabular-nums text-gray-800 dark:text-gray-100">
-                      {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
-                    </td>
-                    <td className="py-2 pr-4" />
-                    <td className="py-2 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100">
-                      {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            <LineItemTableFrame
+              testId="edit-locked-line-items"
+              minWidthClass="min-w-[720px]"
+              columns={[
+                { key: "product", label: "Product / SKU" },
+                { key: "qty", label: "Qty", align: "right", width: LINE_COL_WIDTH.qty },
+                { key: "unitCost", label: "Unit Cost", align: "right", width: LINE_COL_WIDTH.unitCost },
+                { key: "lineTotal", label: "Line Total", align: "right", width: LINE_COL_WIDTH.lineTotal },
+                { key: "retail", label: "Retail Price", align: "right", width: LINE_COL_WIDTH.retail },
+                { key: "margin", label: "Margin", align: "right", width: LINE_COL_WIDTH.margin },
+                { key: "barcode", label: "Barcode", width: LINE_COL_WIDTH.barcode },
+              ]}
+              hasRows={lineItems.length > 0}
+              rows={lineItems.map((item) => (
+                <tr key={item.key}>
+                  <td className="px-2 py-2 align-top min-w-0">
+                    <LineProductName
+                      name={item.description}
+                      variantTitle={item.variantTitle && item.variantTitle !== item.description ? item.variantTitle : null}
+                    />
+                    <div className="mt-0.5 font-mono text-xs text-gray-500 dark:text-gray-400 truncate" title={item.sku || undefined}>{item.sku || "—"}</div>
+                  </td>
+                  <td className="px-2 py-2 align-top text-right tabular-nums text-gray-800 dark:text-gray-200">{item.quantity}</td>
+                  <td className="px-2 py-2 align-top text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-200">{formatCurrency(item.unitCost)}</td>
+                  <td className="px-2 py-2 align-top text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-200" data-col="line-total">
+                    {formatCurrency(lineTotal(item.quantity, item.unitCost))}
+                  </td>
+                  <td className="px-2 py-2 align-top text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-200">
+                    {item.retailPrice != null ? formatCurrency(item.retailPrice) : <span className="text-gray-400 dark:text-gray-500">—</span>}
+                  </td>
+                  <td className="px-1 py-2 align-top text-right text-sm whitespace-nowrap"><LineMargin retail={item.retailPrice} cost={item.unitCost} /></td>
+                  <td className="px-2 py-2 align-top font-mono text-xs text-gray-600 dark:text-gray-300 truncate" title={item.barcode || undefined}>{item.barcode || <span className="text-gray-400 dark:text-gray-500">—</span>}</td>
+                </tr>
+              ))}
+              footer={
+                <>
+                  <td className={`${lineFooterCell} ${lineFooterFirst} text-gray-500 dark:text-gray-400`}>Totals</td>
+                  <td className={`${lineFooterCell} text-right tabular-nums text-gray-800 dark:text-gray-100`}>
+                    {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
+                  </td>
+                  <td />
+                  <td className={`${lineFooterCell} text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100`}>
+                    {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
+                  </td>
+                  <td colSpan={3} className={lineFooterLast} />
+                </>
+              }
+            />
           </div>
         ) : (
-        <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+        <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 xl:p-6">
           <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200 mb-4">Line Items</h3>
 
-          {/* Line items table */}
-          {lineItems.length > 0 ? (
-            <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden mb-4">
-              <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                    <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400">Product / SKU</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-36">Vendor</th>
-                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Qty</th>
-                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Unit Cost</th>
-                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28 whitespace-nowrap">Line Total</th>
-                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Retail Price</th>
-                    <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-24">Margin</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-44">Barcode</th>
-                    <th className="w-10" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {lineItems.map((item, idx) => (
-                    <tr key={item.key} className={idx < lineItems.length - 1 ? "border-b border-gray-100 dark:border-gray-700" : ""}>
-                      <td className="px-4 py-2.5">
-                        <div className="font-medium text-gray-800 dark:text-gray-100">{item.description}</div>
-                        {item.variantTitle && item.variantTitle !== item.description && (
-                          <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
-                        )}
-                        <SkuEditor
-                          sku={item.sku}
-                          onChange={(v) => updateItemSku(item.key, v)}
-                          variantId={item.variantId}
-                          originalSku={item.variantId ? item.shopifySku : ""}
-                          pushToShopify={item.pushSkuToShopify}
-                          onPushChange={(checked) => updateItemPushSku(item.key, checked)}
-                          duplicateOnInvoice={dupSkuLineKeys.has(item.key)}
-                          savedSku={item.savedSku}
-                        />
-                        {item.variantId === null && item.dbId === null && (
-                          <span className="mt-0.5 inline-block text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-1 py-0.5">
-                            Manual
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-sm text-gray-500 dark:text-gray-400">
-                        {item.vendor ?? "—"}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="1"
-                          value={item.quantity}
-                          onChange={(e) => updateItem(item.key, "quantity", Number(e.target.value))}
-                          className="w-20 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.unitCost}
-                          onChange={(e) => updateItem(item.key, "unitCost", Number(e.target.value))}
-                          className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                        />
-                        {item.inventoryItemId !== null && item.unitCost !== (item.shopifyCost ?? 0) && item.shopifyCost !== null && (
-                          <label className="mt-1 flex items-center justify-end gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.updateShopifyCost}
-                              onChange={() => toggleUpdateShopifyCost(item.key)}
-                              className="h-3 w-3 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
-                            />
-                            <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">Update Shopify cost</span>
-                          </label>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
-                        {formatCurrency(lineTotal(item.quantity, item.unitCost))}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.retailPrice ?? ""}
-                          onChange={(e) => updateItemRetailPrice(item.key, e.target.value ? Number(e.target.value) : null)}
-                          placeholder="—"
-                          className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                        />
-                        {item.variantId !== null && (
-                          <label className="mt-1 flex items-center justify-end gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.updateShopifyPrice}
-                              onChange={() => toggleUpdateShopifyPrice(item.key)}
-                              className="h-3 w-3 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
-                            />
-                            <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">Also update in Shopify</span>
-                          </label>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        {(() => {
-                          const rp = item.retailPrice;
-                          const uc = item.unitCost;
-                          if (!rp || rp === 0 || !uc || uc === 0) return <span className="text-sm text-gray-400 dark:text-gray-500">—</span>;
-                          const pct = ((rp - uc) / rp) * 100;
-                          const cls = pct >= 40
-                            ? "text-green-600 dark:text-green-400 font-medium"
-                            : pct >= 20
-                            ? "text-amber-600 dark:text-amber-400 font-medium"
-                            : "text-red-600 dark:text-red-400 font-medium";
-                          return <span className={`text-sm tabular-nums ${cls}`}>{pct.toFixed(1)}%</span>;
-                        })()}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <BarcodeInput
-                          value={item.barcode}
-                          onChange={(v) => updateItemBarcode(item.key, v)}
-                          placeholder="Scan or type…"
-                          inputClassName="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => removeItem(item.key)}
-                          aria-label="Remove item"
-                          className="text-gray-400 hover:text-red-500 transition-colors text-lg leading-none"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 font-semibold">
-                    <td className="px-4 py-2.5 text-gray-500 dark:text-gray-400" colSpan={2}>Totals</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-gray-800 dark:text-gray-100">
-                      {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
-                    </td>
-                    <td />
-                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100">
-                      {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
-                    </td>
-                    <td colSpan={4} />
-                  </tr>
-                </tfoot>
-              </table>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-gray-400 dark:text-gray-500 italic mb-4">No line items. Use the search below to add products.</p>
-          )}
-          {/* Product search */}
-          {shopifyVendorNames.length > 0 && (
-            <div className="mb-2">
-              <select
-                value={searchVendorFilter}
-                onChange={(e) => setSearchVendorFilter(e.target.value)}
-                className="border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
-              >
-                <option value="">All vendors</option>
-                {shopifyVendorNames.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div className="relative mb-4">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
-              onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
-              ref={searchInputRef}
-              placeholder="Add Shopify product by name or SKU…"
-              className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-            />
-            {isSearching && (
-              <span className="absolute right-3 top-2.5 text-xs text-gray-400">Searching…</span>
-            )}
-            {showDropdown && searchQuery.length >= 2 && (
-              <div
-                ref={searchDropdownRef}
-                className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
-                onMouseDown={(e) => e.preventDefault()}
-              >
-                <div className="max-h-64 overflow-y-auto">
-                  {groupedResults.length === 0 && !isSearching && (
-                    <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
+          {/* Line items table, with the product search as its last row (directly under the last line) */}
+          <LineItemTableFrame
+            testId="edit-line-items"
+            columns={[
+              { key: "product", label: "Product / SKU" },
+              // Vendor/Barcode a bit narrower than shared below xl so Product keeps room at 1024–1279px
+              { key: "vendor", label: "Vendor", width: "w-[76px] xl:w-[120px]" },
+              { key: "qty", label: "Qty", align: "right", width: LINE_COL_WIDTH.qty },
+              { key: "unitCost", label: "Unit Cost", align: "right", width: LINE_COL_WIDTH.unitCost },
+              { key: "lineTotal", label: "Line Total", align: "right", width: LINE_COL_WIDTH.lineTotal },
+              // A little wider than the shared width: this column also holds the price checkbox
+              { key: "retail", label: "Retail Price", align: "right", width: "w-[96px] xl:w-[104px]" },
+              { key: "margin", label: "Margin", align: "right", width: LINE_COL_WIDTH.margin },
+              { key: "barcode", label: "Barcode", width: "w-[112px] xl:w-[160px]" },
+              { key: "remove", label: "", width: LINE_COL_WIDTH.remove },
+            ]}
+            hasRows={lineItems.length > 0}
+            rows={lineItems.map((item) => (
+              <tr key={item.key}>
+                <td className={`${lineCell} min-w-0`}>
+                  <LineProductName
+                    name={item.description}
+                    variantTitle={item.variantTitle && item.variantTitle !== item.description ? item.variantTitle : null}
+                  />
+                  <SkuEditor
+                    sku={item.sku}
+                    onChange={(v) => updateItemSku(item.key, v)}
+                    variantId={item.variantId}
+                    originalSku={item.variantId ? item.shopifySku : ""}
+                    pushToShopify={item.pushSkuToShopify}
+                    onPushChange={(checked) => updateItemPushSku(item.key, checked)}
+                    duplicateOnInvoice={dupSkuLineKeys.has(item.key)}
+                    savedSku={item.savedSku}
+                  />
+                  {item.variantId === null && item.dbId === null && (
+                    <span className="mt-0.5 inline-block text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-1 py-0.5">
+                      Manual
+                    </span>
                   )}
-                  {groupedResults.map((group) => (
-                    <div key={group.productId}>
-                      {group.variants.map((result) => {
-                        const displayName =
-                          result.variantTitle && result.variantTitle !== "Default Title"
-                            ? `${result.productTitle} — ${result.variantTitle}`
-                            : result.productTitle;
-                        const isChecked = selectedIds.has(result.variantId);
-                        return (
-                          <div
-                            key={result.variantId}
-                            onClick={() => addShopifyItem(result)}
-                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleSelection(result.variantId)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                            />
-                            <div className="flex-1 min-w-0">
-                              <div>
-                                <span className="text-sm font-medium text-gray-800 dark:text-gray-100">{displayName}</span>
-                                {result.sku && (
-                                  <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
-                                )}
-                              </div>
-                              {result.vendor && (
-                                <div className="text-xs text-gray-400 dark:text-gray-500 truncate">{result.vendor}</div>
-                              )}
-                            </div>
-                            <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
-                              {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-                {selectedIds.size > 0 && (
-                  <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
-                    <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
-                    <button
-                      type="button"
-                      onClick={addSelected}
-                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
-                    >
-                      Add selected
-                    </button>
-                  </div>
+                </td>
+                <td className={`${lineValueCell} text-xs text-gray-500 dark:text-gray-400 truncate`} title={item.vendor ?? undefined}>
+                  {item.vendor ?? "—"}
+                </td>
+                <td className={lineCell}>
+                  <input
+                    type="number"
+                    min="1"
+                    value={item.quantity}
+                    onChange={(e) => updateItem(item.key, "quantity", Number(e.target.value))}
+                    aria-label="Quantity"
+                    className={lineNumInput}
+                  />
+                </td>
+                <td className={lineCell}>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={item.unitCost}
+                    onChange={(e) => updateItem(item.key, "unitCost", Number(e.target.value))}
+                    aria-label="Unit cost"
+                    className={lineNumInput}
+                  />
+                  {item.inventoryItemId !== null && item.unitCost !== (item.shopifyCost ?? 0) && item.shopifyCost !== null && (
+                    <label className={lineCheckLabel}>
+                      <input
+                        type="checkbox"
+                        checked={item.updateShopifyCost}
+                        onChange={() => toggleUpdateShopifyCost(item.key)}
+                        className={lineCheckBox}
+                      />
+                      <span className={lineCheckText}>Update Shopify cost</span>
+                    </label>
+                  )}
+                </td>
+                <td className={`${lineValueCell} text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300`} data-col="line-total">
+                  {formatCurrency(lineTotal(item.quantity, item.unitCost))}
+                </td>
+                <td className={lineCell}>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={item.retailPrice ?? ""}
+                    onChange={(e) => updateItemRetailPrice(item.key, e.target.value ? Number(e.target.value) : null)}
+                    placeholder="—"
+                    aria-label="Retail price"
+                    className={lineNumInput}
+                  />
+                  {item.variantId !== null && (
+                    <label className={lineCheckLabel} title="Also update the retail price in Shopify">
+                      <input
+                        type="checkbox"
+                        checked={item.updateShopifyPrice}
+                        onChange={() => toggleUpdateShopifyPrice(item.key)}
+                        className={lineCheckBox}
+                      />
+                      <span className={lineCheckText}>Update Shopify</span>
+                    </label>
+                  )}
+                </td>
+                <td className={lineMarginCell}><LineMargin retail={item.retailPrice} cost={item.unitCost} /></td>
+                <td className={lineCell}>
+                  <SimpleBarcodeInput
+                    value={item.barcode}
+                    onChange={(v) => updateItemBarcode(item.key, v)}
+                    placeholder="Scan or type…"
+                    inputClassName={lineTextInput}
+                  />
+                </td>
+                <td className={`${lineCell} pt-2.5 text-center`}>
+                  <button
+                    type="button"
+                    onClick={() => removeItem(item.key)}
+                    aria-label="Remove item"
+                    className="text-gray-400 hover:text-red-500 transition-colors text-lg leading-none"
+                  >
+                    ×
+                  </button>
+                </td>
+              </tr>
+            ))}
+            searchRow={
+              <div className="flex flex-wrap items-center gap-2">
+                {shopifyVendorNames.length > 0 && (
+                  <select
+                    value={searchVendorFilter}
+                    onChange={(e) => setSearchVendorFilter(e.target.value)}
+                    aria-label="Vendor filter"
+                    className="w-44 shrink-0 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
+                  >
+                    <option value="">All vendors</option>
+                    {shopifyVendorNames.map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
                 )}
+                <div className="relative flex-1 min-w-[220px]">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
+                    onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
+                    ref={searchInputRef}
+                    placeholder="Add Shopify product by name or SKU…"
+                    data-testid="edit-search-input"
+                    className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
+                  />
+                  {isSearching && (
+                    <span className="absolute right-3 top-2 text-xs text-gray-400">Searching…</span>
+                  )}
+                  {showDropdown && searchQuery.length >= 2 && (
+                    <div
+                      ref={searchDropdownRef}
+                      className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
+                      onMouseDown={(e) => e.preventDefault()}
+                    >
+                      <div className="max-h-64 overflow-y-auto">
+                        {groupedResults.length === 0 && !isSearching && (
+                          <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
+                        )}
+                        {groupedResults.map((group) => (
+                          <div key={group.productId}>
+                            {group.variants.map((result) => {
+                              const displayName =
+                                result.variantTitle && result.variantTitle !== "Default Title"
+                                  ? `${result.productTitle} — ${result.variantTitle}`
+                                  : result.productTitle;
+                              const isChecked = selectedIds.has(result.variantId);
+                              return (
+                                <div
+                                  key={result.variantId}
+                                  onClick={() => addShopifyItem(result)}
+                                  className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelection(result.variantId)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <div>
+                                      <span className="text-sm font-medium text-gray-800 dark:text-gray-100">{displayName}</span>
+                                      {result.sku && (
+                                        <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
+                                      )}
+                                    </div>
+                                    {result.vendor && (
+                                      <div className="text-xs text-gray-400 dark:text-gray-500 truncate">{result.vendor}</div>
+                                    )}
+                                  </div>
+                                  <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
+                                    {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                      {selectedIds.size > 0 && (
+                        <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
+                          <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
+                          <button
+                            type="button"
+                            onClick={addSelected}
+                            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
+                          >
+                            Add selected
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-
+            }
+            footer={
+              <>
+                <td className={`${lineFooterCell} ${lineFooterFirst} text-gray-500 dark:text-gray-400`} colSpan={2}>Totals</td>
+                <td className={`${lineFooterCell} text-right tabular-nums text-gray-800 dark:text-gray-100`}>
+                  {lineItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)}
+                </td>
+                <td />
+                <td className={`${lineFooterCell} text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100`}>
+                  {formatCurrency(lineItems.reduce((sum, i) => sum + lineTotal(i.quantity, i.unitCost), 0))}
+                </td>
+                <td colSpan={4} className={lineFooterLast} />
+              </>
+            }
+          />
+          {lineItems.length === 0 && (
+            <p className="mt-2 text-sm text-gray-400 dark:text-gray-500 italic">No line items. Use the search above to add products.</p>
+          )}
         </div>
         )} {/* end headerOnlyMode ternary */}
 
