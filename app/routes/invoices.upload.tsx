@@ -15,6 +15,9 @@ import type { DraftProductVariantInput } from "../services/shopify.server";
 import { findSkuConflict } from "../services/invoice-shopify-sync.server";
 import { SkuEditor, duplicateSkuLineKeys } from "../components/SkuEditor";
 import { lineTotal, formatCurrency } from "../utils/money";
+import { SimpleBarcodeInput as BarcodeInput } from "../components/SimpleBarcodeInput";
+import { ManualLineItemsTable, SafeBoundary, lineItemFromSearchResult, normalizeDraftLineItem, type ManualLineItem } from "../components/ManualLineItemsTable";
+import type { CatalogSearchResponse, CatalogSearchResult } from "../services/product-search.server";
 
 // Flexible CSV column lookup — checks multiple header name variants
 function findCsvColumn(row: Record<string, string>, candidates: string[]): string {
@@ -948,29 +951,8 @@ export async function action({ request }: Route.ActionArgs) {
 type Vendor = { id: number; name: string; shopifyVendorName: string | null; supplierId: number | null };
 type Supplier = { id: number; name: string };
 
-type LineItemRow = {
-  key: string;
-  sku: string;
-  description: string;
-  quantity: number;
-  unitCost: number;
-  retailPrice: number | null;
-  shopifyPrice: number | null;
-  shopifyCost: number | null;
-  updateShopifyCost: boolean;
-  variantId: string | null;
-  inventoryItemId: string | null;
-  productGroupKey: string | null;
-  variantOptions: { name: string; value: string }[] | null;
-  productTitle: string | null;
-  variantTitle: string | null;
-  barcode: string;
-  vendorId: string;
-  // Shopify's SKU when the line was added (linked lines). Optional so old drafts load.
-  shopifySku?: string;
-  // "Also update SKU in Shopify" — pushed after receive. Optional so old drafts load.
-  pushSkuToShopify?: boolean;
-};
+// Shape lives in components/ManualLineItemsTable (shared with the table and draft restore)
+type LineItemRow = ManualLineItem;
 
 // Items added via AddItemSection in the PDF review screen
 type ReviewAddedItem = {
@@ -1279,57 +1261,6 @@ function ConfidencePct({ value }: { value: number }) {
   return <span className="text-xs text-gray-400 ml-1">({Math.round(value * 100)}%)</span>;
 }
 
-function BarcodeIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="2" y="4" width="3" height="16" rx="0.5" />
-      <rect x="7" y="4" width="1.5" height="16" rx="0.5" />
-      <rect x="10.5" y="4" width="3" height="16" rx="0.5" />
-      <rect x="15.5" y="4" width="1.5" height="16" rx="0.5" />
-      <rect x="19" y="4" width="3" height="16" rx="0.5" />
-    </svg>
-  );
-}
-
-function BarcodeInput({
-  value,
-  onChange,
-  onCommit,
-  name,
-  placeholder = "Scan or type barcode…",
-  inputClassName = "",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  onCommit?: (v: string) => void;
-  name?: string;
-  placeholder?: string;
-  inputClassName?: string;
-}) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <BarcodeIcon className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-      <input
-        type="text"
-        name={name}
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            onCommit ? onCommit(value) : undefined;
-          } else if (e.key === "Tab" && onCommit) {
-            onCommit(value);
-          }
-        }}
-        onBlur={() => onCommit && onCommit(value)}
-        className={inputClassName}
-      />
-    </div>
-  );
-}
-
 const DRAFT_KEY = "draft-invoice";
 
 type DraftData = {
@@ -1421,7 +1352,13 @@ function ManualEntryForm({
     setDueDate(pendingDraft.dueDate ?? "");
     setShippingCost(pendingDraft.shippingCost ?? "0");
     setAdjustments(pendingDraft.adjustments ?? "0");
-    setLineItems(pendingDraft.lineItems ?? []);
+    // Drafts may come from an older version of this page: coerce every line, and give
+    // restored lines fresh keys (keyCounter restarts at 0 on page load, so re-using the
+    // saved keys made the next added line share a key with a restored one).
+    const restored = (Array.isArray(pendingDraft.lineItems) ? pendingDraft.lineItems : [])
+      .map((raw) => normalizeDraftLineItem(raw, String(++keyCounter.current)))
+      .filter((l): l is LineItemRow => l !== null);
+    setLineItems(restored);
     // Remount PaymentTermsFields so it picks up the restored initial values
     setPtfKey((k) => k + 1);
     setHasDraft(false);
@@ -1486,9 +1423,10 @@ function ManualEntryForm({
   )].sort();
 
   // Shopify product search
-  const searchFetcher = useFetcher<ProductSearchResult[]>();
+  const searchFetcher = useFetcher<CatalogSearchResponse>();
   const [searchQuery, setSearchQuery] = useState("");
   const [searchVendorFilter, setSearchVendorFilter] = useState("");
+  const [searchLimit, setSearchLimit] = useState(50);
   const [showDropdown, setShowDropdown] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1504,11 +1442,16 @@ function ManualEntryForm({
     if (overflow > 0) window.scrollBy({ top: overflow + 8 });
   }, [showDropdown, searchFetcher.data]);
 
-  // After adding an item: keep the search box focused so the next add needs no clicking.
-  // Plain focus() lets the browser bring the input into view if it's off-screen.
+  // After adding an item: clear is done by the caller; keep the search box focused so the
+  // next add needs no clicking. The box moves down by the new row's height, so if that
+  // pushes it below the window, scroll just enough to show it (no scrollIntoView).
   function refocusSearch() {
     requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
+      const input = searchInputRef.current;
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      const overflow = input.getBoundingClientRect().bottom - window.innerHeight;
+      if (overflow > 0) window.scrollBy({ top: overflow + 16 });
     });
   }
 
@@ -1588,28 +1531,37 @@ function ManualEntryForm({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedVendorId, inSupplierMode]);
 
+  // New query or vendor filter: back to the first page of results
+  useEffect(() => { setSearchLimit(50); }, [searchQuery, searchVendorFilter]);
+
   useEffect(() => {
     if (searchQuery.length < 2) {
       setShowDropdown(false);
       return;
     }
     const timer = setTimeout(() => {
-      let url = `/api/shopify/products?q=${encodeURIComponent(searchQuery)}`;
+      // source=catalog: searches the whole synced catalog (ProductCache) — title, vendor,
+      // variant title, SKU, barcode; every word, any order — falling back to live Shopify
+      // only when the catalog has no match.
+      let url = `/api/shopify/products?source=catalog&limit=${searchLimit}&q=${encodeURIComponent(searchQuery)}`;
       if (searchVendorFilter) url += `&vendorName=${encodeURIComponent(searchVendorFilter)}`;
       searchFetcher.load(url);
       setShowDropdown(true);
     }, 300);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, searchVendorFilter]);
+  }, [searchQuery, searchVendorFilter, searchLimit]);
 
-  const rawResults: ProductSearchResult[] = Array.isArray(searchFetcher.data) ? searchFetcher.data : [];
+  const searchData = searchFetcher.data && !Array.isArray(searchFetcher.data) && Array.isArray(searchFetcher.data.results) ? searchFetcher.data : null;
+  const rawResults: CatalogSearchResult[] = searchData?.results ?? [];
+  const searchTotal = searchData?.total ?? 0;
+  const searchHasMore = !!searchData?.hasMore;
   const isSearching = searchFetcher.state === "loading";
 
   // Sort by relevance: exact match > starts-with > partial
   const searchResults = [...rawResults].sort((a, b) => {
     const q = searchQuery.toLowerCase();
-    function score(r: ProductSearchResult) {
+    function score(r: CatalogSearchResult) {
       const title = (r.productTitle ?? "").toLowerCase();
       const sku = (r.sku ?? "").toLowerCase();
       if (title === q || sku === q) return 3;
@@ -1626,7 +1578,7 @@ function ManualEntryForm({
     productOptions: { id: string; name: string; values: string[] }[];
     suggestedPrice: string;
     suggestedCost: string;
-    variants: ProductSearchResult[];
+    variants: CatalogSearchResult[];
   };
   const groupedResults: ProductGroup[] = [];
   const groupMap = new Map<string, ProductGroup>();
@@ -1702,31 +1654,10 @@ function ManualEntryForm({
   function addSelected() {
     const toAdd = searchResults.filter((r) => selectedIds.has(r.variantId));
     if (toAdd.length === 0) return;
-    toAdd.forEach((r) => console.log(`[addSelected] sku=${r.sku} barcode=${r.barcode}`));
     const vid = addItemVendorId || selectedVendorId;
     setLineItems((prev) => [
       ...prev,
-      ...toAdd.map((result) => ({
-        key: String(++keyCounter.current),
-        sku: result.sku ?? "",
-        description: result.productTitle,
-        quantity: 1,
-        unitCost: result.unitCost ?? 0,
-        retailPrice: result.price ?? null,
-        shopifyPrice: result.price ?? null,
-        shopifyCost: result.unitCost,
-        updateShopifyCost: false,
-        variantId: result.variantId,
-        inventoryItemId: result.inventoryItemId,
-        productGroupKey: null,
-        variantOptions: null,
-        productTitle: null,
-        variantTitle: result.variantTitle !== "Default Title" ? result.variantTitle : null,
-        barcode: result.barcode ?? "",
-        vendorId: vid,
-        shopifySku: result.sku ?? "",
-        pushSkuToShopify: false,
-      })),
+      ...toAdd.map((result) => lineItemFromSearchResult(result, String(++keyCounter.current), vid)),
     ]);
     setSelectedIds(new Set());
     setSearchQuery("");
@@ -1873,42 +1804,8 @@ function ManualEntryForm({
     setLineItems((prev) => prev.filter((item) => item.key !== key));
   }
 
-  function updateItem(key: string, field: "quantity" | "unitCost", value: number) {
-    setLineItems((prev) =>
-      prev.map((item) => (item.key === key ? { ...item, [field]: value } : item))
-    );
-  }
-
-  function updateItemSku(key: string, value: string) {
-    setLineItems((prev) =>
-      prev.map((item) => (item.key === key ? { ...item, sku: value } : item))
-    );
-  }
-
-  function updateItemPushSku(key: string, checked: boolean) {
-    setLineItems((prev) =>
-      prev.map((item) => (item.key === key ? { ...item, pushSkuToShopify: checked } : item))
-    );
-  }
-
-  function updateItemRetailPrice(key: string, value: number | null) {
-    setLineItems((prev) =>
-      prev.map((item) => (item.key === key ? { ...item, retailPrice: value } : item))
-    );
-  }
-
-  function updateItemBarcode(key: string, value: string) {
-    setLineItems((prev) =>
-      prev.map((item) => (item.key === key ? { ...item, barcode: value } : item))
-    );
-  }
-
-  function toggleUpdateShopifyCost(key: string) {
-    setLineItems((prev) =>
-      prev.map((item) =>
-        item.key === key ? { ...item, updateShopifyCost: !item.updateShopifyCost } : item
-      )
-    );
+  function updateLine(key: string, patch: Partial<LineItemRow>) {
+    setLineItems((prev) => prev.map((item) => (item.key === key ? { ...item, ...patch } : item)));
   }
 
   function resetManualForm() {
@@ -2104,257 +2001,156 @@ function ManualEntryForm({
           )}
         </div>
 
-        {/* Line items table */}
-        {lineItems.length > 0 && (
-          <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden mb-4">
-            <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                  <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400">Product / SKU</th>
-                  {multiVendorMode && <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Vendor</th>}
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28">Qty</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Unit Cost</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-28 whitespace-nowrap">Line Total</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-32">Retail Price</th>
-                  <th className="text-right px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-24">Margin</th>
-                  <th className="text-left px-4 py-2.5 font-medium text-gray-600 dark:text-gray-400 w-44">Barcode</th>
-                  <th className="w-10" />
-                </tr>
-              </thead>
-              <tbody>
-                {lineItems.map((item, idx) => (
-                  <tr key={item.key} className={idx < lineItems.length - 1 ? "border-b border-gray-100 dark:border-gray-700" : ""}>
-                    <td className="px-4 py-2.5">
-                      <div className="font-medium text-gray-800 dark:text-gray-100">{item.description}</div>
-                      {item.variantTitle && (
-                        <div className="text-xs text-gray-500 dark:text-gray-400">{item.variantTitle}</div>
-                      )}
-                      <SkuEditor
-                        sku={item.sku}
-                        onChange={(v) => updateItemSku(item.key, v)}
-                        variantId={item.variantId}
-                        originalSku={item.variantId ? (item.shopifySku ?? item.sku) : ""}
-                        pushToShopify={!!item.pushSkuToShopify}
-                        onPushChange={(checked) => updateItemPushSku(item.key, checked)}
-                        duplicateOnInvoice={dupSkuLineKeys.has(item.key)}
-                      />
-                      {item.variantId === null && (
-                        <span className="mt-0.5 inline-block text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700 rounded px-1 py-0.5">
-                          Manual
-                        </span>
-                      )}
-                    </td>
-                    {multiVendorMode && (
-                      <td className="px-4 py-2.5">
-                        <select
-                          value={item.vendorId}
-                          onChange={(e) => setLineItems((prev) => prev.map((r) => r.key === item.key ? { ...r, vendorId: e.target.value } : r))}
-                          className="border border-gray-200 dark:border-gray-600 rounded px-1.5 py-0.5 text-xs bg-white dark:bg-gray-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                          {checkedVendorIds.map((id) => {
-                            const v = vendors.find((v) => String(v.id) === id);
-                            return <option key={id} value={id}>{v?.name ?? id}</option>;
-                          })}
-                        </select>
-                      </td>
-                    )}
-                    <td className="px-4 py-2.5 text-right">
-                      <input
-                        type="number"
-                        min="1"
-                        value={item.quantity}
-                        onChange={(e) => updateItem(item.key, "quantity", Number(e.target.value))}
-                        className="w-20 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                      />
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.unitCost}
-                        onChange={(e) => updateItem(item.key, "unitCost", Number(e.target.value))}
-                        className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                      />
-                      {item.inventoryItemId !== null &&
-                        item.unitCost !== (item.shopifyCost ?? 0) && (
-                          <label className="mt-1 flex items-center justify-end gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.updateShopifyCost}
-                              onChange={() => toggleUpdateShopifyCost(item.key)}
-                              className="h-3 w-3 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
-                            />
-                            <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">Update Shopify cost</span>
-                          </label>
-                        )}
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
-                      {formatCurrency(lineTotal(item.quantity, item.unitCost))}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.retailPrice ?? ""}
-                        onChange={(e) => updateItemRetailPrice(item.key, e.target.value ? Number(e.target.value) : null)}
-                        placeholder="—"
-                        className="w-24 text-right border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                      />
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {(() => {
-                        const rp = item.retailPrice;
-                        const uc = item.unitCost;
-                        if (!rp || rp === 0 || !uc || uc === 0) return <span className="text-sm text-gray-400 dark:text-gray-500">—</span>;
-                        const pct = ((rp - uc) / rp) * 100;
-                        const cls = pct >= 40
-                          ? "text-green-600 dark:text-green-400 font-medium"
-                          : pct >= 20
-                          ? "text-amber-600 dark:text-amber-400 font-medium"
-                          : "text-red-600 dark:text-red-400 font-medium";
-                        return <span className={`text-sm tabular-nums ${cls}`}>{pct.toFixed(1)}%</span>;
-                      })()}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <BarcodeInput
-                        value={item.barcode}
-                        onChange={(v) => updateItemBarcode(item.key, v)}
-                        placeholder="Scan or type…"
-                        inputClassName="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-                      />
-                    </td>
-                    <td className="px-4 py-2.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => removeItem(item.key)}
-                        aria-label="Remove item"
-                        className="text-gray-400 hover:text-red-500 transition-colors text-lg leading-none"
-                      >
-                        ×
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 font-semibold">
-                  <td className="px-4 py-2.5 text-gray-500 dark:text-gray-400" colSpan={multiVendorMode ? 2 : 1}>Totals</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums text-gray-800 dark:text-gray-100">
-                    {lineItems.reduce((s, i) => s + (Number.isFinite(Number(i.quantity)) ? Number(i.quantity) : 0), 0)}
-                  </td>
-                  <td />
-                  <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-800 dark:text-gray-100">
-                    {formatCurrency(lineItems.reduce((s, i) => s + lineTotal(i.quantity, i.unitCost), 0))}
-                  </td>
-                  <td colSpan={4} />
-                </tr>
-              </tfoot>
-            </table>
-            </div>
-          </div>
-        )}
-
-        {/* Shopify product search */}
-        {shopifyVendorNames.length > 0 && (
-          <div className="mb-2">
-            <select
-              value={searchVendorFilter}
-              onChange={(e) => setSearchVendorFilter(e.target.value)}
-              className="border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
-            >
-              <option value="">All vendors</option>
-              {shopifyVendorNames.map((name) => (
-                <option key={name} value={name}>{name}</option>
-              ))}
-            </select>
-          </div>
-        )}
-        <div className="relative mb-3">
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
-            onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
-            placeholder="Search Shopify products by name or SKU…"
-            className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
-          />
-          {isSearching && (
-            <span className="absolute right-3 top-2.5 text-xs text-gray-400">Searching…</span>
-          )}
-          {showDropdown && searchQuery.length >= 2 && (
-            <div
-              ref={searchDropdownRef}
-              className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <div className="max-h-64 overflow-y-auto">
-                {groupedResults.length === 0 && !isSearching && (
-                  <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
+        {/* Line items table, with the product search as its last row (directly under the last line) */}
+        <ManualLineItemsTable
+          items={lineItems}
+          multiVendorMode={multiVendorMode}
+          vendorOptions={checkedVendorIds.map((id) => ({ id, name: vendors.find((v) => String(v.id) === id)?.name ?? id }))}
+          vendorNames={Object.fromEntries(vendors.map((v) => [String(v.id), v.name]))}
+          dupSkuLineKeys={dupSkuLineKeys}
+          onUpdate={updateLine}
+          onRemove={removeItem}
+          searchRow={
+            <div className="flex flex-wrap items-center gap-2">
+              {shopifyVendorNames.length > 0 && (
+                <select
+                  value={searchVendorFilter}
+                  onChange={(e) => setSearchVendorFilter(e.target.value)}
+                  aria-label="Vendor filter"
+                  className="w-44 shrink-0 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-200"
+                >
+                  <option value="">All vendors</option>
+                  {shopifyVendorNames.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              )}
+              <div className="relative flex-1 min-w-[220px]">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => searchQuery.length >= 2 && setShowDropdown(true)}
+                  onBlur={() => setTimeout(() => { setShowDropdown(false); setSelectedIds(new Set()); }, 150)}
+                  placeholder={lineItems.length === 0 ? "Search products by name, vendor, SKU or barcode to add the first line…" : "Search products by name, vendor, SKU or barcode…"}
+                  data-testid="manual-search-input"
+                  className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-gray-100"
+                />
+                {isSearching && (
+                  <span className="absolute right-3 top-2 text-xs text-gray-400">Searching…</span>
                 )}
-                {groupedResults.map((group) => (
-                  <div key={group.productId}>
-                    {group.variants.map((result) => {
-                      const displayName =
-                        result.variantTitle && result.variantTitle !== "Default Title"
-                          ? `${result.productTitle} — ${result.variantTitle}`
-                          : result.productTitle;
-                      const isChecked = selectedIds.has(result.variantId);
-                      return (
-                        <div
-                          key={result.variantId}
-                          onClick={() => toggleSelection(result.variantId)}
-                          className="group flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleSelection(result.variantId)}
-                            onClick={(e) => e.stopPropagation()}
-                            className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-sm font-medium text-gray-800 dark:text-gray-100 leading-snug">{displayName}</span>
-                            {result.sku && (
-                              <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
+                {showDropdown && searchQuery.length >= 2 && (
+                  <div
+                    ref={searchDropdownRef}
+                    className="absolute z-10 mt-1 w-full bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 shadow-lg overflow-hidden"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <SafeBoundary
+                      label="ManualSearchResults"
+                      context={rawResults}
+                      resetKey={searchFetcher.data}
+                      fallback={() => <p className="px-4 py-3 text-sm text-red-600 dark:text-red-400">Some results couldn't be displayed. Details are in the browser console.</p>}
+                    >
+                      <div className="max-h-64 overflow-y-auto">
+                        {groupedResults.length === 0 && !isSearching && (
+                          <p className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">No products found.</p>
+                        )}
+                        {groupedResults.map((group) => (
+                          <div key={group.productId}>
+                            {group.variants.map((result) => {
+                              const displayName =
+                                result.variantTitle && result.variantTitle !== "Default Title"
+                                  ? `${result.productTitle} — ${result.variantTitle}`
+                                  : result.productTitle;
+                              const isChecked = selectedIds.has(result.variantId);
+                              return (
+                                <div
+                                  key={result.variantId}
+                                  onClick={() => toggleSelection(result.variantId)}
+                                  className="group flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer border-b border-gray-100 dark:border-gray-700 transition-colors"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelection(result.variantId)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <span className="text-sm font-medium text-gray-800 dark:text-gray-100 leading-snug">{displayName}</span>
+                                    {result.sku && (
+                                      <span className="ml-2 text-gray-400 dark:text-gray-500 font-mono text-xs">{result.sku}</span>
+                                    )}
+                                    {result.status && result.status !== "ACTIVE" && (
+                                      <span className="ml-2 text-[10px] uppercase tracking-wide text-gray-400 dark:text-gray-500">{result.status.toLowerCase()}</span>
+                                    )}
+                                  </div>
+                                  <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
+                                    {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
+                                  </span>
+                                  <span className="text-gray-300 dark:text-gray-600 shrink-0">|</span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); openAddVariantForm(group); }}
+                                    className="shrink-0 text-xs text-indigo-500 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-200 transition-colors"
+                                  >
+                                    + Variant
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+                        {rawResults.length > 0 && (
+                          <div className="flex items-center justify-between gap-3 px-4 py-2 text-xs text-gray-500 dark:text-gray-400">
+                            <span>
+                              {searchData?.source === "live"
+                                ? `${rawResults.length} result${rawResults.length === 1 ? "" : "s"} from live Shopify (not in the synced catalog yet)`
+                                : `Showing ${rawResults.length.toLocaleString()} of ${searchTotal.toLocaleString()} match${searchTotal === 1 ? "" : "es"}`}
+                            </span>
+                            {searchHasMore && (
+                              <button
+                                type="button"
+                                onClick={() => setSearchLimit((n) => Math.min(n + 100, 500))}
+                                disabled={isSearching || searchLimit >= 500}
+                                className="font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 disabled:opacity-50"
+                              >
+                                {searchLimit >= 500 ? "Refine the search to see more" : "Show more"}
+                              </button>
                             )}
                           </div>
-                          <span className={`text-xs shrink-0 tabular-nums ${result.inventoryQty === 0 ? "text-red-500" : "text-gray-400 dark:text-gray-500"}`}>
-                            {result.inventoryQty !== null ? `${result.inventoryQty} in stock` : ""}
-                          </span>
-                          <span className="text-gray-300 dark:text-gray-600 shrink-0">|</span>
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); openAddVariantForm(group); }}
-                            className="shrink-0 text-xs text-indigo-500 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-200 transition-colors"
-                          >
-                            + Variant
-                          </button>
-                        </div>
-                      );
-                    })}
+                        )}
+                      </div>
+                    </SafeBoundary>
+                    {selectedIds.size > 0 && (
+                      <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
+                        <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
+                        <button
+                          type="button"
+                          onClick={addSelected}
+                          className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
+                        >
+                          Add selected
+                        </button>
+                      </div>
+                    )}
                   </div>
-                ))}
+                )}
               </div>
-              {selectedIds.size > 0 && (
-                <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-xs text-gray-500 dark:text-gray-400">{selectedIds.size} selected</span>
-                  <button
-                    type="button"
-                    onClick={addSelected}
-                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors"
-                  >
-                    Add selected
-                  </button>
-                </div>
+              {!showManualAdd && (
+                <button
+                  type="button"
+                  onClick={() => setShowManualAdd(true)}
+                  className="shrink-0 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-medium transition-colors px-1"
+                >
+                  + Add manually
+                </button>
               )}
             </div>
-          )}
-        </div>
+          }
+        />
+        <div className="h-3" />
 
         {/* Add-variant mini-form */}
         {addVariantTarget && (
@@ -2474,15 +2270,8 @@ function ManualEntryForm({
         )}
 
         {/* Add manually toggle */}
-        {!showManualAdd ? (
-          <button
-            type="button"
-            onClick={() => setShowManualAdd(true)}
-            className="mb-4 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-medium transition-colors"
-          >
-            + Add manually
-          </button>
-        ) : (
+        {/* "+ Add manually" button lives in the search row above */}
+        {!showManualAdd ? null : (
           <div className="mb-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 p-4">
             <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 mb-3">Add item manually</p>
 
@@ -3878,7 +3667,7 @@ export default function InvoiceUploadPage({ loaderData, actionData }: Route.Comp
   const manualErrors: Record<string, string> = ad?.step === "manualEntry" ? (ad?.errors ?? {}) : {};
 
   return (
-    <main className={`p-8 mx-auto ${uploadMode === "manual" ? "max-w-5xl" : "max-w-xl"}`}>
+    <main className={`p-8 mx-auto ${uploadMode === "manual" ? "max-w-6xl" : "max-w-xl"}`}>
       <div className="flex items-center gap-3 mb-6">
         <Link to="/invoices" className="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors">
           ← Purchase Orders

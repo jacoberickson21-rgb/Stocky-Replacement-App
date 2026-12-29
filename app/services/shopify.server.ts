@@ -1695,6 +1695,55 @@ export async function getInventoryItemIdsByVariant(
   return result;
 }
 
+// Live details for the variants a catalog (ProductCache) search is about to show:
+// inventoryItemId (ProductCache doesn't have it), current SKU/barcode/price/cost, and
+// the parent products' options (needed by "+ Variant"). Read-only. A variant missing
+// from the result no longer exists in Shopify.
+export type SearchEnrichment = {
+  variants: Map<string, { inventoryItemId: string | null; sku: string | null; barcode: string | null; price: number | null; unitCost: number | null }>;
+  productOptions: Map<string, { id: string; name: string; values: string[] }[]>;
+};
+
+export async function getSearchEnrichment(variantIds: string[], productIds: string[]): Promise<SearchEnrichment> {
+  const out: SearchEnrichment = { variants: new Map(), productOptions: new Map() };
+  const ids = [...new Set([...variantIds, ...productIds])];
+  // Smaller chunks than NODES_QUERY_CHUNK_SIZE: each node here carries several fields.
+  for (const chunk of chunkArray(ids, 100)) {
+    const data = await shopifyGraphQL<{
+      nodes: (
+        | { __typename: "ProductVariant"; id: string; sku: string | null; barcode: string | null; price: string | null; inventoryItem: { id: string; unitCost: { amount: string } | null } | null }
+        | { __typename: "Product"; id: string; options: { id: string; name: string; values: string[] }[] }
+        | null
+      )[];
+    }>(
+      `query SearchEnrichment($ids: [ID!]!) {
+        nodes(ids: $ids) {
+          __typename
+          ... on ProductVariant { id sku barcode price inventoryItem { id unitCost { amount } } }
+          ... on Product { id options { id name values } }
+        }
+      }`,
+      { ids: chunk }
+    );
+    for (const node of data.nodes) {
+      if (!node) continue;
+      if (node.__typename === "ProductVariant") {
+        const cost = node.inventoryItem?.unitCost?.amount;
+        out.variants.set(node.id, {
+          inventoryItemId: node.inventoryItem?.id ?? null,
+          sku: node.sku ?? null,
+          barcode: node.barcode ?? null,
+          price: node.price != null && Number.isFinite(parseFloat(node.price)) ? parseFloat(node.price) : null,
+          unitCost: cost != null && Number.isFinite(parseFloat(cost)) ? parseFloat(cost) : null,
+        });
+      } else if (node.__typename === "Product") {
+        out.productOptions.set(node.id, node.options ?? []);
+      }
+    }
+  }
+  return out;
+}
+
 export async function getInventoryQuantitiesByVariant(
   variantIds: string[]
 ): Promise<Map<string, number | null>> {
